@@ -864,7 +864,7 @@
         name: 'EliOS — Control Financiero',
         short_name: 'EliOS',
         description: 'Control financiero, inventario en tránsito y cobros en USD.',
-        start_url: './',
+        start_url: window.location.origin + window.location.pathname,
         display: 'standalone',
         background_color: '#07111C',
         theme_color: '#07111C',
@@ -8893,8 +8893,7 @@
         } else if (fbAuth.currentUser) {
           fbUser = fbAuth.currentUser;
         } else {
-          const cred = await fbAuth.signInAnonymously();
-          fbUser = cred.user;
+          fbUser = null; fbSyncStatus = 'local'; fbLastError = ''; return { ok: false, needsAuth: true, reason: 'Vincula tu cuenta Google o Correo para sincronizar en la nube.' };
         }
         fbSyncStatus = 'synced';
         fbLastError = '';
@@ -9110,7 +9109,75 @@ service cloud.firestore {
 }`;
     }
 
-    function openFirebaseSettingsModal(onDoneCallback = null) {
+    async function signInCloudWithGoogle() {
+  if (!fbAuth) return { ok: false, reason: 'Firebase no inicializado' };
+  await fbAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+  const provider = new firebase.auth.GoogleAuthProvider();
+  const cred = await fbAuth.signInWithPopup(provider);
+  fbUser = cred.user;
+  const cfg = loadFirebaseConfig();
+  saveFirebaseConfig({ ...cfg, email: fbUser.email || '', uid: fbUser.uid || '' });
+  return { ok: true, uid: fbUser.uid };
+}
+
+function openCloudOnboardingModal() {
+  if (!hasValidFirebaseConfig() || fbUser) return;
+  openModal(`
+    <div class="px-4 py-3 border-b border-line flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-2">
+        <i data-lucide="cloud" class="w-4 h-4 text-cobalt"></i>
+        <h3 class="font-display font-semibold text-base text-slate-100">Vincular Nube (EliOS)</h3>
+      </div>
+      <button type="button" data-close-modal="true" class="p-2 text-slate-400" aria-label="Cerrar"><i data-lucide="x" class="w-5 h-5"></i></button>
+    </div>
+    <div class="p-4 space-y-3.5 text-xs">
+      <p class="text-slate-300 leading-relaxed">
+        Inicia sesión una sola vez en este dispositivo para sincronizar el mismo <strong>uid</strong> entre tu PC y tu teléfono. Tu Face ID / PIN seguirá protegiendo el uso diario.
+      </p>
+      <button type="button" id="btn-onb-google" class="w-full touch-target flex items-center justify-center gap-2 rounded-xl text-sm font-bold bg-cobalt text-[#07111C] active:bg-cobalt-hover">
+        <i data-lucide="shield-check" class="w-4 h-4"></i>
+        <span>Continuar con Google</span>
+      </button>
+      <form id="form-onb-email" class="space-y-2.5 pt-2 border-t border-line">
+        <input id="onb-email" type="email" placeholder="Correo electrónico" class="input-field w-full px-3 text-xs" required />
+        <input id="onb-pass" type="password" placeholder="Contraseña" autocomplete="current-password" class="input-field w-full px-3 text-xs" required />
+        <button type="submit" class="w-full touch-btn rounded-xl text-xs font-semibold bg-elevated text-slate-100 border border-line active:border-cobalt/60">
+          Entrar con Correo y Contraseña
+        </button>
+      </form>
+      <button type="button" data-close-modal="true" class="w-full touch-btn rounded-xl text-xs font-medium text-slate-400">
+        Seguir solo local por ahora
+      </button>
+    </div>
+  `);
+
+  document.getElementById('btn-onb-google').addEventListener('click', async () => {
+    try {
+      await signInCloudWithGoogle();
+      await pullStateFromFirebase();
+      closeModal();
+      showToast('Nube vinculada con Google');
+      renderApp();
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
+  });
+
+  document.getElementById('form-onb-email').addEventListener('submit', async e => {
+    e.preventDefault();
+    const email = document.getElementById('onb-email').value.trim();
+    const pass = document.getElementById('onb-pass').value.trim();
+    const nextCfg = saveFirebaseConfig({ ...loadFirebaseConfig(), email });
+    const res = await initFirebaseAndAuth(nextCfg, pass);
+    if (!res.ok) { showToast(res.reason, 'error'); return; }
+    await pullStateFromFirebase();
+    closeModal();
+    showToast('Nube vinculada con correo');
+    renderApp();
+  });
+}
+
+function openFirebaseSettingsModal(onDoneCallback = null) {
       const cfg = loadFirebaseConfig();
       const isAnon = Boolean(fbUser && fbUser.isAnonymous);
       const userLabel = fbUser
@@ -9483,7 +9550,7 @@ window.eliosNormalizeOcrCharges = function(payload) {
     : 'Distribuidor / Proveedor';
   return data;
 };
-</script>
+
 /* ELIOS_PATCH_PIN_SYNC_V1 */
 document.addEventListener('submit', function(ev) {
   if (ev.target && ev.target.id === 'form-sec-pins') {
@@ -9496,4 +9563,5 @@ document.addEventListener('submit', function(ev) {
     }, 120);
   }
 }, true);
+</script>
 </body>
