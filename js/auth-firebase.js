@@ -1,13 +1,15 @@
-/* EliOS — Módulo limpio de Auth + Sincronización en Tiempo Real (elios-21d44)
+/* EliOS — Módulo limpio de Auth + Sincronización en Tiempo Real + AI Config (elios-21d44)
  * Incluye:
  * - Cero signInAnonymously()
  * - Persistence.LOCAL (no pide login cada vez que abres la app)
  * - Candado anti-doble-popup para Google Sign-In
  * - Sincronización automática en tiempo real con Firestore onSnapshot
+ * - Sincronización cifrada de elios_ai_config_v1 (API Key de Gemini) entre Admin y Elías
  * - Opción A: Oculta Firebase / Configurar IA para Elías (visible solo para admin o ?admin=1)
  */
 (() => {
   const FB_CFG_KEY = 'elios_firebase_config_v1';
+  const AI_CFG_KEY = 'elios_ai_config_v1';
   const ADMIN_EMAILS = ['aniello4652005@gmail.com'];
 
   const DEFAULT_FB_CFG = {
@@ -36,6 +38,76 @@
   window.fbUser = window.fbUser || null;
   window.fbSyncStatus = window.fbSyncStatus || 'local';
   window.fbLastError = window.fbLastError || '';
+
+  /* --- Cifrado ligero por UID para no guardar la API Key en texto plano en Firestore --- */
+  function obfuscateWithUid(plainStr, uid) {
+    if (!plainStr || !uid) return '';
+    try {
+      const key = String(uid);
+      let xored = '';
+      for (let i = 0; i < plainStr.length; i++) {
+        xored += String.fromCharCode(plainStr.charCodeAt(i) ^ key.charCodeAt(i % key.length));
+      }
+      return btoa(unescape(encodeURIComponent(xored)));
+    } catch {
+      return '';
+    }
+  }
+
+  function deobfuscateWithUid(encodedStr, uid) {
+    if (!encodedStr || !uid) return '';
+    try {
+      const key = String(uid);
+      const xored = decodeURIComponent(escape(atob(encodedStr)));
+      let out = '';
+      for (let i = 0; i < xored.length; i++) {
+        out += String.fromCharCode(xored.charCodeAt(i) ^ key.charCodeAt(i % key.length));
+      }
+      return out;
+    } catch {
+      return '';
+    }
+  }
+
+  function getEncodedLocalAIConfig(uid) {
+    try {
+      const raw = localStorage.getItem(AI_CFG_KEY);
+      if (!raw) return null;
+      const cfg = JSON.parse(raw);
+      if (!cfg || typeof cfg !== 'object') return null;
+      if (!cfg.apiKey && !cfg.proxyUrl) return null;
+      return {
+        provider: cfg.provider || 'gemini',
+        model: cfg.model || 'gemini-3.8-flash',
+        fallbackModel: cfg.fallbackModel || 'gemini-3.5-flash-lite',
+        autoScan: cfg.autoScan !== false,
+        encKey: cfg.apiKey ? obfuscateWithUid(cfg.apiKey, uid) : '',
+        encProxy: cfg.proxyUrl ? obfuscateWithUid(cfg.proxyUrl, uid) : '',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function applyRemoteAIConfig(remoteAi, uid) {
+    if (!remoteAi || typeof remoteAi !== 'object' || !uid) return;
+    try {
+      const apiKey = remoteAi.encKey ? deobfuscateWithUid(remoteAi.encKey, uid) : '';
+      const proxyUrl = remoteAi.encProxy ? deobfuscateWithUid(remoteAi.encProxy, uid) : '';
+      if (!apiKey && !proxyUrl) return;
+      const nextCfg = {
+        provider: remoteAi.provider || 'gemini',
+        apiKey,
+        proxyUrl,
+        model: remoteAi.model || 'gemini-3.8-flash',
+        fallbackModel: remoteAi.fallbackModel || 'gemini-3.5-flash-lite',
+        autoScan: remoteAi.autoScan !== false,
+      };
+      localStorage.setItem(AI_CFG_KEY, JSON.stringify(nextCfg));
+    } catch (err) {
+      console.warn('No se pudo aplicar aiConfig remoto:', err);
+    }
+  }
 
   function isAdminMode() {
     try {
@@ -123,15 +195,18 @@
       .onSnapshot(snap => {
         if (!snap.exists || snap.metadata.hasPendingWrites) return;
         const data = snap.data() || {};
-        if (!data.state || !Array.isArray(data.state.products)) return;
 
         isApplyingRemote = true;
         try {
-          window.state = data.state;
-          if (typeof window.migrateLegacyExpenses === 'function') window.migrateLegacyExpenses(window.state);
-          if (typeof window.ensureSettings === 'function') window.ensureSettings(window.state);
-          if (typeof window.saveState === 'function') window.saveState({ skipCloudPush: true });
-
+          if (data.aiConfig) {
+            applyRemoteAIConfig(data.aiConfig, uid);
+          }
+          if (data.state && Array.isArray(data.state.products)) {
+            window.state = data.state;
+            if (typeof window.migrateLegacyExpenses === 'function') window.migrateLegacyExpenses(window.state);
+            if (typeof window.ensureSettings === 'function') window.ensureSettings(window.state);
+            if (typeof window.saveState === 'function') window.saveState({ skipCloudPush: true });
+          }
           if (data.authMeta && window.authState) {
             window.authState = {
               ...window.authState,
@@ -280,6 +355,7 @@
     if (!uid || !window.fbDb) return { ok: false, reason: 'Sin sesión activa en la nube.' };
     window.fbSyncStatus = 'syncing';
     try {
+      const aiEncoded = getEncodedLocalAIConfig(uid);
       const payload = {
         state: window.state,
         authMeta: window.authState ? {
@@ -290,6 +366,7 @@
           requireBiometricOnOpen: true,
           passkey: window.authState.passkey || null,
         } : undefined,
+        ...(aiEncoded ? { aiConfig: aiEncoded } : {}),
         updatedAt: new Date().toISOString(),
       };
       await window.fbDb.collection('users').doc(uid).collection('ledger').doc('state').set(payload, { merge: true });
@@ -322,6 +399,9 @@
       const data = snap.data() || {};
       isApplyingRemote = true;
       try {
+        if (data.aiConfig) {
+          applyRemoteAIConfig(data.aiConfig, uid);
+        }
         if (data.state && Array.isArray(data.state.products)) {
           window.state = data.state;
           if (typeof window.saveState === 'function') window.saveState({ skipCloudPush: true });
@@ -352,6 +432,13 @@
       return { ok: false, reason: window.fbLastError };
     }
   }
+
+  // Sincronizar automáticamente cuando el admin guarda el formulario de configuración de IA
+  document.addEventListener('submit', ev => {
+    if (ev.target && ev.target.id === 'form-ai-settings') {
+      setTimeout(() => { pushStateToFirebase(); }, 180);
+    }
+  }, true);
 
   document.addEventListener('DOMContentLoaded', applyAdminVisibility);
 
