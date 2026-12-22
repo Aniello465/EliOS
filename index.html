@@ -8893,7 +8893,7 @@
         } else if (fbAuth.currentUser) {
           fbUser = fbAuth.currentUser;
         } else {
-          const cred = Promise.resolve(null) /* /* ELIOS_PATCH_NO_ANON_V1 */ */;
+          const cred = await fbAuth.signInAnonymously();
           fbUser = cred.user;
         }
         fbSyncStatus = 'synced';
@@ -9497,4 +9497,3 @@ document.addEventListener('submit', function(ev) {
   }
 }, true);
 </body>
-
