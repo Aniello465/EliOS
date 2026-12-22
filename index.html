@@ -9225,7 +9225,8 @@ function openFirebaseSettingsModal(onDoneCallback = null) {
             <input id="fb-vapid-key" type="text" value="${escapeHTML(cfg.vapidKey || '')}" placeholder="VAPID Key para Push (opc.)" class="input-field w-full px-3 font-mono" />
 
             <div class="grid grid-cols-2 gap-2">
-              <button type="button" id="btn-fb-sync-now" class="touch-btn rounded-xl font-semibold bg-surface text-cobalt border border-cobalt/40">
+              <button type="button" id="btn-fb-google" class="w-full touch-btn rounded-xl font-semibold bg-cobalt text-[#07111C] active:bg-cobalt-hover mb-2">Continuar con Google</button>
+        <button type="button" id="btn-fb-sync-now" class="touch-btn rounded-xl font-semibold bg-surface text-cobalt border border-cobalt/40">
                 Sincronizar Ahora
               </button>
               <button type="button" id="btn-fb-copy-rules" class="touch-btn rounded-xl font-semibold bg-elevated text-slate-200 border border-line">
@@ -9285,6 +9286,26 @@ ${getFirestoreRulesSnippet()}`;
         openFirebaseSettingsModal(onDoneCallback);
       });
 
+      const fbGoogleBtn = document.getElementById('btn-fb-google');
+      if (fbGoogleBtn) {
+        fbGoogleBtn.addEventListener('click', async () => {
+          try {
+            const nextCfg = saveFirebaseConfig(readForm());
+            const initRes = await initFirebaseAndAuth(nextCfg);
+            if (!fbAuth) { showToast('Firebase Auth no inicializado', 'error'); return; }
+            await fbAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+            const cred = await fbAuth.signInWithPopup(new firebase.auth.GoogleAuthProvider());
+            fbUser = cred.user;
+            saveFirebaseConfig({ ...loadFirebaseConfig(), email: fbUser.email || '', uid: fbUser.uid || '' });
+            await pullStateFromFirebase();
+            await pushStateToFirebase();
+            showToast('Conectado con Google');
+            openFirebaseSettingsModal(onDoneCallback);
+          } catch (err) {
+            showToast(formatFirebaseError(err), 'error');
+          }
+        });
+      }
       document.getElementById('btn-fb-sync-now').addEventListener('click', async () => {
         const nextCfg = saveFirebaseConfig(readForm());
         const res = await initFirebaseAndAuth(nextCfg, getRuntimePass());
