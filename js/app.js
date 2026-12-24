@@ -976,11 +976,15 @@
         fallbackModel: String(cfg.fallbackModel !== undefined ? cfg.fallbackModel : AI_DEFAULT_FALLBACK_MODEL).trim(),
         proxyUrl: String(cfg.proxyUrl || '').trim(),
         autoScan: cfg.autoScan !== false,
+        updatedAt: Date.now(),
       };
       try {
         localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(clean));
       } catch (e) {
         showToast('No se pudo guardar la configuración de IA', 'error');
+      }
+      if (typeof window.syncAIConfigToCloud === 'function') {
+        window.syncAIConfigToCloud();
       }
       return clean;
     }
@@ -2984,6 +2988,27 @@
       if (container) container.innerHTML = '';
     }
 
+    const NAV_TAB_ORDER = ['balance', 'inventario', 'ventas', 'clientes', 'cierres'];
+
+    function navigateToView(nextView, beforeRenderFn = null) {
+      if (!NAV_TAB_ORDER.includes(nextView)) return;
+      const prevView = uiState.currentView;
+      const prevIdx = NAV_TAB_ORDER.indexOf(prevView);
+      const nextIdx = NAV_TAB_ORDER.indexOf(nextView);
+
+      if (typeof beforeRenderFn === 'function') beforeRenderFn();
+
+      if (nextView === prevView) {
+        renderApp({ noReveal: true });
+        return;
+      }
+
+      uiState.currentView = nextView;
+      const slideDir = nextIdx > prevIdx ? 'right' : 'left';
+      renderApp({ slideDir });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
     function renderApp(opts = {}) {
       if (!sessionAuth.authenticated) {
         clearProtectedView();
@@ -3001,7 +3026,11 @@
         cierres: 'Cierres de Período',
       };
       document.getElementById('header-title').textContent = titles[uiState.currentView] || 'EliOS';
-      container.classList.toggle('no-reveal', Boolean(opts && opts.noReveal));
+
+      const slideDir = opts && (opts.slideDir === 'right' || opts.slideDir === 'left') ? opts.slideDir : '';
+      const noReveal = Boolean((opts && opts.noReveal) || slideDir);
+      container.classList.remove('tab-slide-right', 'tab-slide-left');
+      container.classList.toggle('no-reveal', noReveal);
 
       if (uiState.currentView !== 'inventario' && invoiceObjectUrls.size > 0) revokeAllInvoiceObjectUrls();
 
@@ -3010,6 +3039,15 @@
       else if (uiState.currentView === 'ventas') container.innerHTML = renderSalesView();
       else if (uiState.currentView === 'clientes') container.innerHTML = renderClientsView();
       else if (uiState.currentView === 'cierres') container.innerHTML = renderClosuresView();
+
+      if (slideDir) {
+        void container.offsetWidth;
+        const slideCls = slideDir === 'right' ? 'tab-slide-right' : 'tab-slide-left';
+        container.classList.add(slideCls);
+        container.addEventListener('animationend', () => {
+          container.classList.remove('tab-slide-right', 'tab-slide-left');
+        }, { once: true });
+      }
 
       lucide.createIcons({ nodes: [container] });
       bindViewEvents();
@@ -3846,7 +3884,7 @@
               { id: 'vencidas', label: 'Vencidas' },
               { id: 'pagadas', label: 'Pagadas' },
             ].map(t => `
-              <button data-sales-status="${t.id}" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors shrink-0 ${
+              <button type="button" data-sales-status="${t.id}" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors shrink-0 ${
                 uiState.salesStatus === t.id
                   ? 'bg-cobalt/15 text-cobalt border-cobalt/45'
                   : 'bg-surface text-slate-400 border-line'
@@ -4034,7 +4072,7 @@
               { id: 'anual', label: 'Anual' },
               { id: 'todo', label: 'Todo' },
             ].map(m => `
-              <button data-closure-mode="${m.id}" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors shrink-0 ${
+              <button type="button" data-closure-mode="${m.id}" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors shrink-0 ${
                 uiState.closureMode === m.id
                   ? 'bg-cobalt/15 text-cobalt border-cobalt/45'
                   : 'bg-surface text-slate-400 border-line'
@@ -6774,7 +6812,7 @@
           <button id="btn-firebase-settings" class="w-full touch-target flex items-center justify-between p-3.5 rounded-xl bg-elevated border border-line text-left">
             <div>
               <div class="text-sm font-medium text-slate-100">Firebase (Nube · Plan Spark)</div>
-              <div class="text-xs mt-0.5 ${fbSyncStatus === 'error' ? 'text-coral-fin' : (fbSyncStatus === 'synced' ? 'text-emerald-fin' : 'text-slate-400')}">${hasValidFirebaseConfig() ? (fbSyncStatus === 'error' ? `Error · ${escapeHTML(fbLastError || 'Revisa ajustes')}` : `Estado: ${fbSyncStatus}${fbUser && fbUser.isAnonymous ? ' (Anónimo)' : ''}`) : 'Configurar proyecto Firebase'}</div>
+              <div class="text-xs mt-0.5 ${window.fbSyncStatus === 'error' ? 'text-coral-fin' : (window.fbSyncStatus === 'synced' ? 'text-emerald-fin' : 'text-slate-400')}">${hasValidFirebaseConfig() ? (window.fbSyncStatus === 'error' ? `Error · ${escapeHTML(window.fbLastError || 'Revisa ajustes')}` : (window.fbUser ? `Conectado · ${escapeHTML(window.fbUser.email || 'Nube activa')}` : 'Sin vincular (modo local)')) : 'Configurar proyecto Firebase'}</div>
             </div>
             <i data-lucide="cloud" class="w-4 h-4 text-cobalt shrink-0"></i>
           </button>
@@ -7309,42 +7347,47 @@
     }
 
     function bindViewEvents() {
-      document.querySelectorAll('[data-goto]').forEach(btn => btn.addEventListener('click', () => { uiState.currentView = btn.dataset.goto; renderApp(); window.scrollTo({ top: 0, behavior: 'smooth' }); }));
-      document.querySelectorAll('[data-goto-pending]').forEach(btn => btn.addEventListener('click', () => { uiState.currentView = 'ventas'; uiState.salesTab = 'ventas'; uiState.salesStatus = 'pendientes'; renderApp(); window.scrollTo({ top: 0, behavior: 'smooth' }); }));
+      document.querySelectorAll('[data-goto]').forEach(btn => btn.addEventListener('click', () => navigateToView(btn.dataset.goto)));
+      document.querySelectorAll('[data-goto-pending]').forEach(btn => btn.addEventListener('click', () => {
+        navigateToView('ventas', () => { uiState.salesTab = 'ventas'; uiState.salesStatus = 'pendientes'; });
+      }));
       document.querySelectorAll('[data-hero-action]').forEach(btn => btn.addEventListener('click', () => {
         const act = btn.dataset.heroAction;
         if (act === 'sale') openSaleModal();
         else if (act === 'expense') openExpenseModal();
-        else if (act === 'batch') { uiState.currentView = 'inventario'; uiState.invTab = 'lotes'; renderApp(); openNewBatchModal(); }
+        else if (act === 'batch') { navigateToView('inventario', () => { uiState.invTab = 'lotes'; }); openNewBatchModal(); }
       }));
       const toggleAlertsBtn = document.getElementById('btn-toggle-alerts');
-      if (toggleAlertsBtn) toggleAlertsBtn.addEventListener('click', () => { uiState.alertsExpanded = !uiState.alertsExpanded; renderApp(); });
+      if (toggleAlertsBtn) toggleAlertsBtn.addEventListener('click', () => { uiState.alertsExpanded = !uiState.alertsExpanded; renderApp({ noReveal: true }); });
       document.querySelectorAll('[data-open-client]').forEach(btn => btn.addEventListener('click', () => openClientDetailModal(btn.dataset.openClient)));
       document.querySelectorAll('[data-wa-client]').forEach(btn => btn.addEventListener('click', () => launchWhatsAppReminder({ clientId: btn.dataset.waClient, saleId: btn.dataset.waSale || null })));
       document.querySelectorAll('[data-collect-sale]').forEach(btn => btn.addEventListener('click', () => openCollectModal(btn.dataset.collectSale)));
       document.querySelectorAll('[data-note-sale]').forEach(btn => btn.addEventListener('click', () => openDeliveryNoteModal(btn.dataset.noteSale)));
 
-      // Balance Filters
-      document.querySelectorAll('[data-balance-filter]').forEach(btn => btn.addEventListener('click', () => { uiState.balanceFilter = btn.dataset.balanceFilter; renderApp(); }));
+      // Balance Filters (noReveal: true prevents full-page re-animation / flicker)
+      document.querySelectorAll('[data-balance-filter]').forEach(btn => btn.addEventListener('click', () => {
+        uiState.balanceFilter = btn.dataset.balanceFilter;
+        renderApp({ noReveal: true });
+      }));
       document.querySelectorAll('[data-filter-jump]').forEach(btn => btn.addEventListener('click', () => {
         uiState.balanceFilter = btn.dataset.filterJump;
         uiState.balanceCategory = 'todas';
-        renderApp();
+        renderApp({ noReveal: true });
         const listEl = document.getElementById('ledger-extract-list');
         if (listEl) listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }));
       const toggleFilters = document.getElementById('btn-toggle-ledger-filters');
-      if (toggleFilters) toggleFilters.addEventListener('click', () => { uiState.balanceFiltersOpen = !uiState.balanceFiltersOpen; renderApp(); });
+      if (toggleFilters) toggleFilters.addEventListener('click', () => { uiState.balanceFiltersOpen = !uiState.balanceFiltersOpen; renderApp({ noReveal: true }); });
       const catSel = document.getElementById('balance-cat-select');
-      if (catSel) catSel.addEventListener('change', e => { uiState.balanceCategory = e.target.value; renderApp(); });
+      if (catSel) catSel.addEventListener('change', e => { uiState.balanceCategory = e.target.value; renderApp({ noReveal: true }); });
       const dFrom = document.getElementById('balance-date-from');
-      if (dFrom) dFrom.addEventListener('change', e => { uiState.balanceDateFrom = e.target.value; renderApp(); });
+      if (dFrom) dFrom.addEventListener('change', e => { uiState.balanceDateFrom = e.target.value; renderApp({ noReveal: true }); });
       const dTo = document.getElementById('balance-date-to');
-      if (dTo) dTo.addEventListener('change', e => { uiState.balanceDateTo = e.target.value; renderApp(); });
+      if (dTo) dTo.addEventListener('change', e => { uiState.balanceDateTo = e.target.value; renderApp({ noReveal: true }); });
       const btnClear = document.getElementById('btn-clear-ledger-filters');
       if (btnClear) btnClear.addEventListener('click', () => {
         uiState.balanceFilter = 'todos'; uiState.balanceCategory = 'todas'; uiState.balanceDateFrom = ''; uiState.balanceDateTo = ''; uiState.balanceSearch = '';
-        renderApp();
+        renderApp({ noReveal: true });
       });
       bindDebouncedSearch('balance-search-input', val => { uiState.balanceSearch = val; });
       document.querySelectorAll('[data-open-ledger]').forEach(btn => {
@@ -7357,7 +7400,11 @@
       });
 
       // Inventory
-      document.querySelectorAll('[data-inv-tab]').forEach(btn => btn.addEventListener('click', () => { uiState.invTab = btn.dataset.invTab; renderApp(); }));
+      document.querySelectorAll('[data-inv-tab]').forEach(btn => btn.addEventListener('click', () => {
+        if (uiState.invTab === btn.dataset.invTab) return;
+        uiState.invTab = btn.dataset.invTab;
+        renderApp({ noReveal: true });
+      }));
       const btnNewProd = document.getElementById('btn-new-product');
       if (btnNewProd) btnNewProd.addEventListener('click', openNewProductModal);
       const btnStartTrip = document.getElementById('btn-start-trip');
@@ -7374,13 +7421,13 @@
       document.querySelectorAll('[data-delete-empty-batch]').forEach(btn => btn.addEventListener('click', () => {
         const bid = btn.dataset.deleteEmptyBatch;
         openConfirmModal('Eliminar lote vacío', 'Este lote no tiene productos ni facturas asociadas. ¿Deseas eliminarlo?', () => {
-          if (deleteEmptyBatch(bid)) { showToast('Lote vacío eliminado'); renderApp(); }
+          if (deleteEmptyBatch(bid)) { showToast('Lote vacío eliminado'); renderApp({ noReveal: true }); }
         });
       }));
 
       // Invoice Archive (Phase 9A — Live Camera + Native Labels)
       const btnArchAI = document.getElementById('btn-arch-ai-status');
-      if (btnArchAI) btnArchAI.addEventListener('click', () => openAISettingsModal(() => { closeModal(); renderApp(); }));
+      if (btnArchAI) btnArchAI.addEventListener('click', () => openAISettingsModal(() => { closeModal(); renderApp({ noReveal: true }); }));
       const btnInvCam = document.getElementById('btn-inv-camera');
       if (btnInvCam) btnInvCam.addEventListener('click', () => openLiveCameraModal(null));
       const lblInvCam = document.getElementById('lbl-inv-camera');
@@ -7393,23 +7440,23 @@
       if (btnWarnDismiss) btnWarnDismiss.addEventListener('click', () => {
         invoiceCameraReturnWarning = null;
         clearCameraIntentFlag();
-        renderApp();
+        renderApp({ noReveal: true });
       });
       document.querySelectorAll('[data-arch-type]').forEach(btn => btn.addEventListener('click', () => {
-        uiState.archiveDocType = btn.dataset.archType; renderApp();
+        uiState.archiveDocType = btn.dataset.archType; renderApp({ noReveal: true });
       }));
       const btnToggleArchFilters = document.getElementById('btn-toggle-arch-filters');
       if (btnToggleArchFilters) btnToggleArchFilters.addEventListener('click', () => {
-        uiState.archiveFiltersOpen = !uiState.archiveFiltersOpen; renderApp();
+        uiState.archiveFiltersOpen = !uiState.archiveFiltersOpen; renderApp({ noReveal: true });
       });
       const archSupSel = document.getElementById('archive-supplier-select');
-      if (archSupSel) archSupSel.addEventListener('change', e => { uiState.archiveSupplier = e.target.value; renderApp(); });
+      if (archSupSel) archSupSel.addEventListener('change', e => { uiState.archiveSupplier = e.target.value; renderApp({ noReveal: true }); });
       const archMonSel = document.getElementById('archive-month-select');
-      if (archMonSel) archMonSel.addEventListener('change', e => { uiState.archiveMonth = e.target.value; renderApp(); });
+      if (archMonSel) archMonSel.addEventListener('change', e => { uiState.archiveMonth = e.target.value; renderApp({ noReveal: true }); });
       const archClear = document.getElementById('btn-clear-arch-filters');
       if (archClear) archClear.addEventListener('click', () => {
         uiState.archiveDocType = 'todos'; uiState.archiveSupplier = 'todos'; uiState.archiveMonth = 'todos'; uiState.archiveSearch = '';
-        renderApp();
+        renderApp({ noReveal: true });
       });
       bindDebouncedSearch('archive-search-input', val => { uiState.archiveSearch = val; });
       document.querySelectorAll('[data-open-invoice]').forEach(btn => btn.addEventListener('click', () => {
@@ -7420,14 +7467,21 @@
       }));
 
       // Sales
-      document.querySelectorAll('[data-sales-tab]').forEach(btn => btn.addEventListener('click', () => { uiState.salesTab = btn.dataset.salesTab; renderApp(); }));
-      document.querySelectorAll('[data-sales-status]').forEach(btn => btn.addEventListener('click', () => { uiState.salesStatus = btn.dataset.salesStatus; renderApp(); }));
+      document.querySelectorAll('[data-sales-tab]').forEach(btn => btn.addEventListener('click', () => {
+        if (uiState.salesTab === btn.dataset.salesTab) return;
+        uiState.salesTab = btn.dataset.salesTab;
+        renderApp({ noReveal: true });
+      }));
+      document.querySelectorAll('[data-sales-status]').forEach(btn => btn.addEventListener('click', () => {
+        uiState.salesStatus = btn.dataset.salesStatus;
+        renderApp({ noReveal: true });
+      }));
       bindDebouncedSearch('sales-search-input', val => { uiState.salesSearch = val; });
 
       // Clients
       bindDebouncedSearch('clients-search-input', val => { uiState.clientsSearch = val; });
       const cliSort = document.getElementById('clients-sort-select');
-      if (cliSort) cliSort.addEventListener('change', e => { uiState.clientsSort = e.target.value; renderApp(); });
+      if (cliSort) cliSort.addEventListener('change', e => { uiState.clientsSort = e.target.value; renderApp({ noReveal: true }); });
       const btnNewCli = document.getElementById('btn-new-client');
       if (btnNewCli) btnNewCli.addEventListener('click', () => openClientFormModal());
 
@@ -7435,16 +7489,16 @@
       document.querySelectorAll('[data-closure-mode]').forEach(btn => btn.addEventListener('click', () => {
         uiState.closureMode = btn.dataset.closureMode;
         uiState.closurePeriod = getAvailablePeriods(uiState.closureMode)[0].value;
-        renderApp();
+        renderApp({ noReveal: true });
       }));
       const perSel = document.getElementById('closure-period-select');
-      if (perSel) perSel.addEventListener('change', e => { uiState.closurePeriod = e.target.value; renderApp(); });
+      if (perSel) perSel.addEventListener('change', e => { uiState.closurePeriod = e.target.value; renderApp({ noReveal: true }); });
       const btnExpClo = document.getElementById('btn-export-closure');
       if (btnExpClo) btnExpClo.addEventListener('click', () => exportClosureExcel(uiState.closureMode, uiState.closurePeriod));
     }
 
     /* ==========================================================================
-       7.8 AUTH, FACE ID (WEBAUTHN PASSKEY) & EMPLOYEE ROLE MODE
+       7.8 AUTH REWORK: FACE ID, ROLES (ELÍAS / EMPLEADO) Y ADMIN (LOGO HOLD 3s)
        ========================================================================== */
     const AUTH_KEY = 'elios_auth_v1';
     const AUTH_SESSION_KEY = 'elios_auth_session_v1';
@@ -7461,9 +7515,40 @@
     let sessionAuth = {
       authenticated: false,
       role: 'owner', // 'owner' | 'employee'
+      isAdmin: false,
       lastActiveAt: Date.now(),
     };
     let biometricPromptInFlight = false;
+    let adminLogoHoldTimer = null;
+
+    /* Puente único entre app.js y js/auth-firebase.js */
+    window.__eliosBridge = {
+      getState: () => state,
+      setState: next => { state = next; },
+      afterRemoteState: () => {
+        migrateLegacyExpenses(state);
+        ensureSettings(state);
+        saveState({ skipCloudPush: true });
+      },
+      getAuthState: () => authState,
+      setAuthState: next => { authState = next; },
+      afterRemoteAuth: () => {
+        saveAuthState();
+        applyRoleBodyClass();
+        if (!sessionAuth.authenticated) {
+          const root = document.getElementById('auth-gate-root');
+          const activeEl = document.activeElement;
+          const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+          if (root && root.classList.contains('is-visible') && !isTyping) {
+            renderAuthGate(authState.initialized ? 'login' : 'setup');
+          }
+        }
+      },
+      isAuthenticated: () => Boolean(sessionAuth && sessionAuth.authenticated),
+      render: opts => renderApp(opts || { noReveal: true }),
+      showToast: (msg, type) => showToast(msg, type),
+    };
+    window.showToast = showToast;
 
     function bufToB64Url(buf) {
       const bytes = new Uint8Array(buf);
@@ -7505,8 +7590,7 @@
           if (p && typeof p === 'object') authState = { ...authState, ...p };
         }
       } catch (e) {}
-      // Siempre exigir Face ID / llave biométrica o PIN al abrir la app
-      sessionAuth = { authenticated: false, role: 'owner', lastActiveAt: Date.now() };
+      sessionAuth = { authenticated: false, role: 'owner', isAdmin: false, lastActiveAt: Date.now() };
       try { sessionStorage.removeItem(AUTH_SESSION_KEY); } catch (e) {}
     }
 
@@ -7529,22 +7613,32 @@
     }
 
     function getCurrentRole() {
-      if (!authState.initialized) return 'owner';
+      if (!authState.initialized && !sessionAuth.isAdmin) return 'owner';
       return sessionAuth.role === 'employee' ? 'employee' : 'owner';
     }
 
     function applyRoleBodyClass() {
       const role = getCurrentRole();
+      const admin = Boolean(sessionAuth.isAdmin || (typeof window.isAdminMode === 'function' && window.isAdminMode()));
       document.body.classList.toggle('role-employee', role === 'employee');
+      if (typeof window.applyAdminVisibility === 'function') window.applyAdminVisibility();
+
       const badge = document.getElementById('header-role-badge');
       if (badge) {
-        if (!authState.initialized) {
+        badge.setAttribute('role', 'button');
+        badge.setAttribute('tabindex', '0');
+        badge.setAttribute('title', 'Toca para cambiar de perfil o bloquear');
+        badge.style.cursor = 'pointer';
+        if (!sessionAuth.authenticated) {
           badge.classList.add('hidden');
+        } else if (admin && role !== 'employee') {
+          badge.textContent = 'Admin';
+          badge.className = 'text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border shrink-0 bg-cobalt/15 text-cobalt border-cobalt/45';
         } else if (role === 'employee') {
           badge.textContent = 'Empleado';
           badge.className = 'text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border shrink-0 bg-amber-fin/15 text-amber-fin border-amber-fin/40';
         } else {
-          badge.textContent = 'Dueño';
+          badge.textContent = authState.ownerName || 'Elías';
           badge.className = 'text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border shrink-0 bg-emerald-fin/15 text-emerald-fin border-emerald-fin/40';
         }
       }
@@ -7599,8 +7693,8 @@
       const msg = err && err.message ? String(err.message) : '';
       if (name === 'NotAllowedError') {
         return isAuto
-          ? 'Toca "Desbloquear con Face ID" para escanear tu rostro o ingresa tu contraseña/PIN.'
-          : 'Face ID cancelado o bloqueado por el navegador. Toca de nuevo o entra con tu PIN.';
+          ? 'Toca "Desbloquear con Face ID" o ingresa tu PIN.'
+          : 'Face ID cancelado o bloqueado. Toca de nuevo o entra con tu PIN.';
       }
       if (name === 'InvalidStateError' || name === 'NotFoundError') {
         return 'No se encontró tu llave de Face ID en este teléfono. Entra con tu PIN y actívalo en Ajustes → Seguridad.';
@@ -7640,7 +7734,7 @@
       if (!authState.passkey || !authState.passkey.credentialId || !isPasskeySupported() || biometricPromptInFlight) return;
       biometricPromptInFlight = true;
       verifyFaceIDPasskey()
-        .then(() => unlockSession('owner'))
+        .then(() => unlockSession('owner', false))
         .catch(err => {
           const infoMsg = formatWebAuthnError(err, true);
           const errBox = document.getElementById('auth-err');
@@ -7652,65 +7746,246 @@
         .finally(() => { biometricPromptInFlight = false; });
     }
 
-    function unlockSession(role) {
-      sessionAuth = { authenticated: true, role, lastActiveAt: Date.now() };
+    function unlockSession(role, asAdmin = false) {
+      sessionAuth = {
+        authenticated: true,
+        role: role === 'employee' ? 'employee' : 'owner',
+        isAdmin: Boolean(asAdmin),
+        lastActiveAt: Date.now(),
+      };
+      if (typeof window.setAdminSession === 'function') {
+        window.setAdminSession(Boolean(asAdmin));
+      }
       saveSessionAuth();
       applyRoleBodyClass();
       hideAuthGate();
-      renderApp();
-      showToast(role === 'employee' ? 'Sesión Empleado activa (productos, facturas y pagos)' : `Bienvenido, ${authState.ownerName || 'Elías'}`);
+      renderApp({ noReveal: false });
+      const toastMsg = asAdmin
+        ? 'Modo Administrador activo'
+        : (role === 'employee' ? 'Sesión Empleado activa' : `Bienvenido, ${authState.ownerName || 'Elías'}`);
+      showToast(toastMsg);
     }
 
     function lockAppSession(mode = null) {
       sessionAuth.authenticated = false;
+      sessionAuth.isAdmin = false;
+      if (typeof window.setAdminSession === 'function') window.setAdminSession(false);
       try { sessionStorage.removeItem(AUTH_SESSION_KEY); } catch (e) {}
       closeModal();
       closeQuickSearch();
       clearProtectedView();
+      applyRoleBodyClass();
       renderAuthGate(mode || (authState.initialized ? 'login' : 'setup'));
     }
 
     function hideAuthGate() {
+      if (adminLogoHoldTimer) { clearTimeout(adminLogoHoldTimer); adminLogoHoldTimer = null; }
       const root = document.getElementById('auth-gate-root');
       if (root) {
+        // Evitar error aria-hidden con foco retenido dentro del gate
+        const activeEl = document.activeElement;
+        if (activeEl && root.contains(activeEl) && typeof activeEl.blur === 'function') {
+          activeEl.blur();
+        }
         root.classList.remove('is-visible');
         root.setAttribute('aria-hidden', 'true');
       }
     }
 
-    function renderAuthGate(mode = 'login', errorMsg = '') {
+    function buildAuthLogoEmblemHTML() {
+      return `
+        <div class="flex flex-col items-center text-center pt-1">
+          <button type="button" id="btn-auth-logo-hold" class="auth-logo-hold-btn" aria-label="EliOS">
+            <svg class="auth-hold-ring" viewBox="0 0 80 80" aria-hidden="true">
+              <circle cx="40" cy="40" r="36" fill="none" stroke="rgba(56, 189, 248, 0.14)" stroke-width="3"></circle>
+              <circle class="auth-hold-ring-progress" cx="40" cy="40" r="36" fill="none" stroke="#38BDF8" stroke-width="3" stroke-linecap="round"></circle>
+            </svg>
+            <svg width="42" height="42" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <rect width="28" height="28" rx="8" fill="#07111C" stroke="#38BDF8" stroke-opacity="0.7" stroke-width="1.2"/>
+              <path d="M8 8.5H19.5V11.3H11.2V12.8H17.8V15.3H11.2V16.8H19.5V19.5H8V8.5Z" fill="#38BDF8"/>
+              <circle cx="19.5" cy="14" r="1.8" fill="#10B981"/>
+            </svg>
+          </button>
+          <div class="mt-2.5 text-[10px] font-mono uppercase tracking-[0.22em] text-cobalt">EliOS · Control Financiero</div>
+        </div>
+      `;
+    }
+
+    function bindAdminLogoLongPress(card) {
+      const btn = card.querySelector('#btn-auth-logo-hold');
+      if (!btn) return;
+      const cancelHold = () => {
+        if (adminLogoHoldTimer) {
+          clearTimeout(adminLogoHoldTimer);
+          adminLogoHoldTimer = null;
+        }
+        btn.classList.remove('is-holding');
+      };
+
+      const startHold = ev => {
+        if (ev.type === 'pointerdown' && ev.button !== undefined && ev.button !== 0) return;
+        cancelHold();
+        btn.classList.add('is-holding');
+        adminLogoHoldTimer = setTimeout(() => {
+          adminLogoHoldTimer = null;
+          btn.classList.remove('is-holding');
+          if (navigator.vibrate) {
+            try { navigator.vibrate(40); } catch (e) {}
+          }
+          renderAuthGate('admin');
+        }, 3000);
+      };
+
+      btn.addEventListener('pointerdown', startHold);
+      btn.addEventListener('pointerup', cancelHold);
+      btn.addEventListener('pointerleave', cancelHold);
+      btn.addEventListener('pointercancel', cancelHold);
+      btn.addEventListener('contextmenu', e => e.preventDefault());
+    }
+
+    function renderAuthGate(mode = 'login', errorMsg = '', preferredRole = 'owner') {
+      if (adminLogoHoldTimer) { clearTimeout(adminLogoHoldTimer); adminLogoHoldTimer = null; }
       const root = document.getElementById('auth-gate-root');
       const card = document.getElementById('auth-gate-card');
       if (!root || !card) return;
 
-      const isSetup = !authState.initialized || mode === 'setup';
+      const isAdminView = mode === 'admin';
+      const isSetup = !isAdminView && (!authState.initialized || mode === 'setup');
       const hasPasskey = Boolean(authState.passkey && authState.passkey.credentialId);
+      const ownerLabel = authState.ownerName || 'Elías';
 
-      if (isSetup) {
+      if (isAdminView) {
+        const fbUserEmail = window.fbUser && window.fbUser.email ? window.fbUser.email : '';
+        const cfg = typeof window.loadFirebaseConfig === 'function' ? window.loadFirebaseConfig() : { email: '' };
         card.innerHTML = `
           <div class="hero-accent-bar"></div>
           <div class="p-5 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <button type="button" id="btn-admin-back" class="min-h-[38px] px-2.5 -ml-1 rounded-xl bg-elevated border border-line text-slate-300 text-xs font-medium inline-flex items-center gap-1">
+                <i data-lucide="chevron-left" class="w-4 h-4"></i>
+                <span>Volver</span>
+              </button>
+              <span class="text-[10px] font-mono uppercase tracking-wider px-2.5 py-1 rounded-full bg-cobalt/15 border border-cobalt/45 text-cobalt font-semibold">Modo Admin</span>
+            </div>
+
             <div class="space-y-1">
-              <div class="text-[10px] font-mono uppercase tracking-widest text-cobalt">Bienvenida · EliOS</div>
-              <h2 class="font-display font-bold text-xl text-slate-100">Configura tu acceso seguro</h2>
-              <p class="text-xs text-slate-400 leading-relaxed">Protege la caja y los lotes de Elías con Face ID / llave biométrica y un PIN de respaldo.</p>
+              <h2 class="font-display font-bold text-lg text-slate-100">Acceso Administrador</h2>
+              <p class="text-xs text-slate-400 leading-relaxed">Vincula la nube de Firebase y habilita ajustes técnicos (API Key de IA, sincronización y diagnóstico).</p>
+            </div>
+
+            <div id="auth-err" class="${errorMsg ? '' : 'hidden'} p-3 rounded-xl bg-coral-fin/12 border border-coral-fin/40 text-coral-fin text-xs">${escapeHTML(errorMsg)}</div>
+
+            <div class="p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${fbUserEmail ? 'bg-emerald-fin/10 border-emerald-fin/35 text-emerald-fin' : 'bg-elevated border-line text-slate-300'}">
+              <div class="min-w-0">
+                <div class="text-[10px] font-mono uppercase opacity-80">Estado de Nube</div>
+                <div class="font-semibold truncate mt-0.5">${fbUserEmail ? escapeHTML(fbUserEmail) : 'Sin sesión Firebase activa'}</div>
+              </div>
+              <i data-lucide="${fbUserEmail ? 'cloud-check' : 'cloud-off'}" class="w-4 h-4 shrink-0"></i>
+            </div>
+
+            <button type="button" id="btn-admin-google" class="w-full touch-target flex items-center justify-center gap-2 rounded-xl text-sm font-bold bg-cobalt text-[#07111C] active:bg-cobalt-hover">
+              <i data-lucide="shield-check" class="w-4 h-4"></i>
+              <span>${fbUserEmail ? 'Cambiar cuenta Google' : 'Entrar con Google (Admin + Nube)'}</span>
+            </button>
+
+            <form id="form-admin-email" novalidate class="space-y-2.5 pt-3 border-t border-line/80">
+              <div class="text-[11px] font-medium text-slate-400">O inicia sesión con Correo y Contraseña</div>
+              <input id="admin-email-inp" type="email" value="${escapeHTML(fbUserEmail || cfg.email || '')}" placeholder="Correo de Firebase" class="input-field w-full px-3 text-xs" autocomplete="username" />
+              <input id="admin-pass-inp" type="password" placeholder="Contraseña" class="input-field w-full px-3 text-xs" autocomplete="current-password" />
+              <button type="submit" class="w-full touch-btn rounded-xl text-xs font-semibold bg-elevated text-slate-100 border border-line active:border-cobalt/60">
+                Conectar con Correo y Entrar
+              </button>
+            </form>
+
+            <div class="pt-2 border-t border-line/80 space-y-2">
+              <button type="button" id="btn-admin-enter-direct" class="w-full touch-btn rounded-xl text-xs font-semibold bg-emerald-fin/15 text-emerald-fin border border-emerald-fin/35 active:bg-emerald-fin/25">
+                ${fbUserEmail ? 'Entrar al Panel Admin ahora' : 'Entrar al Panel Admin (modo local)'}
+              </button>
+              ${fbUserEmail ? `
+                <button type="button" id="btn-admin-signout" class="w-full py-2 rounded-xl text-[11px] font-medium text-coral-fin">
+                  Desvincular cuenta de la nube
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        `;
+
+        card.querySelector('#btn-admin-back').addEventListener('click', () => {
+          renderAuthGate(authState.initialized ? 'login' : 'setup');
+        });
+
+        card.querySelector('#btn-admin-google').addEventListener('click', async () => {
+          const btn = card.querySelector('#btn-admin-google');
+          btn.disabled = true;
+          btn.classList.add('opacity-60');
+          try {
+            const res = await window.signInCloudWithGoogle();
+            if (!res || !res.ok) {
+              renderAuthGate('admin', (res && res.reason) || 'No se pudo iniciar sesión con Google.');
+              return;
+            }
+            await window.pullStateFromFirebase();
+            unlockSession('owner', true);
+          } catch (err) {
+            renderAuthGate('admin', typeof window.formatFirebaseError === 'function' ? window.formatFirebaseError(err) : 'Error iniciando con Google.');
+          }
+        });
+
+        card.querySelector('#form-admin-email').addEventListener('submit', async e => {
+          e.preventDefault();
+          const email = card.querySelector('#admin-email-inp').value.trim();
+          const pass = card.querySelector('#admin-pass-inp').value.trim();
+          if (!email || !pass) {
+            renderAuthGate('admin', 'Ingresa correo y contraseña de Firebase.');
+            return;
+          }
+          const nextCfg = window.saveFirebaseConfig({ ...window.loadFirebaseConfig(), email });
+          const res = await window.initFirebaseAndAuth(nextCfg, pass);
+          if (!res || !res.ok) {
+            renderAuthGate('admin', (res && res.reason) || 'Credenciales incorrectas.');
+            return;
+          }
+          await window.pullStateFromFirebase();
+          unlockSession('owner', true);
+        });
+
+        card.querySelector('#btn-admin-enter-direct').addEventListener('click', () => {
+          unlockSession('owner', true);
+        });
+
+        const signOutBtn = card.querySelector('#btn-admin-signout');
+        if (signOutBtn) {
+          signOutBtn.addEventListener('click', async () => {
+            await window.signOutCloud();
+            showToast('Cuenta de nube desvinculada', 'info');
+            renderAuthGate('admin');
+          });
+        }
+      } else if (isSetup) {
+        card.innerHTML = `
+          <div class="hero-accent-bar"></div>
+          <div class="p-5 space-y-4">
+            ${buildAuthLogoEmblemHTML()}
+            <div class="text-center space-y-1">
+              <h2 class="font-display font-bold text-xl text-slate-100">Configura tu acceso</h2>
+              <p class="text-xs text-slate-400 leading-relaxed">Crea el PIN de Dueño (Elías) y opcionalmente un PIN de Empleado.</p>
             </div>
 
             <div id="auth-err" class="${errorMsg ? '' : 'hidden'} p-3 rounded-xl bg-coral-fin/12 border border-coral-fin/40 text-coral-fin text-xs">${escapeHTML(errorMsg)}</div>
 
             <form id="form-auth-setup" novalidate class="space-y-3.5">
               <div>
-                <label class="block text-xs font-medium text-slate-400 mb-1.5">Nombre del Administrador</label>
-                <input id="setup-owner-name" type="text" value="${escapeHTML(authState.ownerName || 'Elías')}" class="input-field w-full px-3 text-sm" required />
+                <label class="block text-xs font-medium text-slate-400 mb-1.5">Nombre del Dueño</label>
+                <input id="setup-owner-name" type="text" value="${escapeHTML(ownerLabel)}" class="input-field w-full px-3 text-sm" required />
               </div>
 
               <div class="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label class="block text-xs font-medium text-slate-400 mb-1.5">PIN Dueño (4-8 dígitos)</label>
+                  <label class="block text-xs font-medium text-slate-400 mb-1.5">PIN Dueño (4-8)</label>
                   <input id="setup-owner-pin" type="password" inputmode="numeric" maxlength="8" placeholder="Ej. 1234" class="input-field w-full px-3 text-sm font-mono tabular-nums" required />
                 </div>
                 <div>
-                  <label class="block text-xs font-medium text-slate-400 mb-1.5">PIN Empleado (opcional)</label>
+                  <label class="block text-xs font-medium text-slate-400 mb-1.5">PIN Empleado (opc.)</label>
                   <input id="setup-emp-pin" type="password" inputmode="numeric" maxlength="8" placeholder="Ej. 0000" class="input-field w-full px-3 text-sm font-mono tabular-nums" />
                 </div>
               </div>
@@ -7718,17 +7993,26 @@
               <label class="flex items-start gap-2.5 p-3 rounded-xl bg-elevated border border-line cursor-pointer">
                 <input id="setup-faceid-chk" type="checkbox" ${isPasskeySupported() ? 'checked' : ''} ${isPasskeySupported() ? '' : 'disabled'} class="mt-0.5 rounded border-slate-600 text-cobalt bg-base" />
                 <span class="text-xs text-slate-200 leading-snug">
-                  <strong>Activar Face ID / Llave biométrica</strong>
-                  <span class="block text-[10px] text-slate-400 mt-0.5">${isPasskeySupported() ? 'Usa el llavero seguro de iPhone/Android en este dispositivo.' : 'Disponible al abrir en HTTPS (ej. GitHub Pages).'}</span>
+                  <strong>Activar Face ID / Huella</strong>
+                  <span class="block text-[10px] text-slate-400 mt-0.5">${isPasskeySupported() ? 'Desbloqueo instantáneo en este dispositivo.' : 'Disponible al abrir en HTTPS.'}</span>
                 </span>
               </label>
 
-              <button type="submit" class="w-full touch-btn rounded-xl text-sm font-bold bg-cobalt text-[#07111C] active:bg-cobalt-hover">
+              <button type="submit" class="w-full touch-target rounded-xl text-sm font-bold bg-cobalt text-[#07111C] active:bg-cobalt-hover">
                 Guardar y Entrar
               </button>
             </form>
+
+            ${authState.initialized ? `
+              <button type="button" id="btn-setup-cancel" class="w-full py-1.5 text-xs text-slate-400 underline">Volver al inicio de sesión</button>
+            ` : ''}
           </div>
         `;
+
+        bindAdminLogoLongPress(card);
+
+        const cancelBtn = card.querySelector('#btn-setup-cancel');
+        if (cancelBtn) cancelBtn.addEventListener('click', () => renderAuthGate('login'));
 
         card.querySelector('#form-auth-setup').addEventListener('submit', async e => {
           e.preventDefault();
@@ -7747,6 +8031,7 @@
           authState.employeePinHash = empPin ? await hashSecret(empPin) : '';
           authState.initialized = true;
           saveAuthState();
+          if (typeof window.pushStateToFirebase === 'function') window.pushStateToFirebase();
 
           if (wantBio && isPasskeySupported()) {
             try {
@@ -7755,68 +8040,113 @@
             } catch (err) {
               authState.requireBiometricOnOpen = false;
               saveAuthState();
-              showToast(`PIN guardado · ${formatWebAuthnError(err, false)}`, 'error');
+              showToast(`PIN guardado · ${formatWebAuthnError(err, false)}`, 'info');
             }
           }
-          unlockSession('owner');
+          unlockSession('owner', false);
         });
       } else {
+        const initRole = preferredRole === 'employee' ? 'employee' : 'owner';
+        const hasEmpPin = Boolean(authState.employeePinHash);
+
         card.innerHTML = `
           <div class="hero-accent-bar"></div>
           <div class="p-5 space-y-4">
-            <div class="flex items-center justify-between gap-2">
-              <div>
-                <div class="text-[10px] font-mono uppercase tracking-widest text-cobalt">EliOS · Acceso</div>
-                <h2 class="font-display font-bold text-xl text-slate-100 mt-0.5">Hola, ${escapeHTML(authState.ownerName || 'Elías')}</h2>
-              </div>
-              <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-elevated border border-line text-slate-300">Bloqueado</span>
+            ${buildAuthLogoEmblemHTML()}
+
+            <div class="text-center space-y-0.5">
+              <h2 class="font-display font-bold text-xl text-slate-100">Iniciar Sesión</h2>
+              <p class="text-xs text-slate-400">Elige tu perfil para entrar</p>
             </div>
 
             <div id="auth-err" class="${errorMsg ? '' : 'hidden'} p-3 rounded-xl bg-coral-fin/12 border border-coral-fin/40 text-coral-fin text-xs">${escapeHTML(errorMsg)}</div>
 
-            ${hasPasskey ? `
+            <!-- Selector intuitivo de perfil -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <button type="button" id="role-tab-owner" class="auth-profile-card ${initRole === 'owner' ? 'is-active-owner' : ''}">
+                <div class="flex items-center gap-2">
+                  <span class="w-7 h-7 rounded-lg bg-cobalt/15 text-cobalt flex items-center justify-center shrink-0">
+                    <i data-lucide="shield-check" class="w-4 h-4"></i>
+                  </span>
+                  <span class="font-display font-semibold text-sm text-slate-100 truncate">${escapeHTML(ownerLabel)}</span>
+                </div>
+                <div class="text-[10px] text-slate-400 mt-1.5">Dueño · Acceso total</div>
+              </button>
+
+              <button type="button" id="role-tab-employee" class="auth-profile-card ${initRole === 'employee' ? 'is-active-employee' : ''}">
+                <div class="flex items-center gap-2">
+                  <span class="w-7 h-7 rounded-lg bg-amber-fin/15 text-amber-fin flex items-center justify-center shrink-0">
+                    <i data-lucide="user-round" class="w-4 h-4"></i>
+                  </span>
+                  <span class="font-display font-semibold text-sm text-slate-100 truncate">Empleado</span>
+                </div>
+                <div class="text-[10px] text-slate-400 mt-1.5">Ventas, clientes y lotes</div>
+              </button>
+            </div>
+
+            <!-- Panel Face ID (solo Dueño si tiene passkey) -->
+            <div id="auth-faceid-wrap" class="${initRole === 'owner' && hasPasskey ? '' : 'hidden'}">
               <button type="button" id="btn-auth-faceid" class="w-full touch-target flex items-center justify-center gap-2 rounded-xl text-sm font-bold bg-cobalt text-[#07111C] active:bg-cobalt-hover">
                 <i data-lucide="scan-face" class="w-5 h-5"></i>
                 <span>Desbloquear con Face ID</span>
               </button>
-            ` : `
-              <div class="p-3 rounded-xl bg-elevated/70 border border-line text-[11px] text-slate-400 flex items-center gap-2">
-                <i data-lucide="scan-face" class="w-4 h-4 text-cobalt shrink-0"></i>
-                <span>Face ID aún no está activado en este teléfono. Entra con tu PIN y actívalo en Ajustes → Seguridad.</span>
-              </div>
-            `}
+            </div>
 
-            <form id="form-auth-login" novalidate class="space-y-3 pt-1 border-t border-line/70">
-              <div class="grid grid-cols-2 gap-2">
-                <button type="button" data-login-role="owner" class="py-2 rounded-lg text-xs font-semibold border bg-elevated text-cobalt border-cobalt/45" id="role-tab-owner">Dueño</button>
-                <button type="button" data-login-role="employee" class="py-2 rounded-lg text-xs font-semibold border bg-base text-slate-400 border-line" id="role-tab-employee">Empleado</button>
+            <!-- Formulario de PIN -->
+            <form id="form-auth-login" novalidate class="space-y-3">
+              <div id="auth-emp-empty-note" class="${initRole === 'employee' && !hasEmpPin ? '' : 'hidden'} p-3 rounded-xl bg-amber-fin/10 border border-amber-fin/35 text-amber-fin text-xs leading-relaxed">
+                Aún no se ha configurado un PIN de Empleado. El dueño puede activarlo en <strong>Ajustes → Seguridad</strong>.
               </div>
-              <input id="login-pin-inp" type="password" inputmode="numeric" maxlength="8" placeholder="Ingresa tu PIN" class="input-field w-full px-3 text-sm font-mono tabular-nums" autofocus />
-              <button type="submit" class="w-full touch-btn rounded-xl text-sm font-semibold bg-elevated text-slate-100 border border-line active:border-cobalt/60">
-                Entrar con PIN
-              </button>
+              <div id="auth-pin-fields" class="${initRole === 'employee' && !hasEmpPin ? 'hidden' : ''} space-y-3">
+                <input id="login-pin-inp" type="password" inputmode="numeric" maxlength="8" placeholder="${initRole === 'employee' ? 'PIN de Empleado' : `PIN de ${escapeHTML(ownerLabel)}`}" class="input-field w-full px-3.5 text-center text-base tracking-[0.35em] font-mono tabular-nums" autocomplete="off" />
+                <button type="submit" id="btn-auth-pin-submit" class="w-full touch-target rounded-xl text-sm font-bold transition-colors ${initRole === 'owner' && hasPasskey ? 'bg-elevated text-slate-100 border border-line active:border-cobalt/60' : 'bg-cobalt text-[#07111C] active:bg-cobalt-hover'}">
+                  ${initRole === 'employee' ? 'Entrar como Empleado' : `Entrar como ${escapeHTML(ownerLabel)}`}
+                </button>
+              </div>
             </form>
 
-            <div class="flex items-center justify-between text-[11px] text-slate-500 pt-1">
-              <button type="button" id="btn-auth-reset-setup" class="text-slate-400 underline">Reconfigurar acceso</button>
-              <span>Empleado: productos, facturas y pagos</span>
+            <div class="pt-2 border-t border-line/70 flex items-center justify-center">
+              <button type="button" id="btn-auth-reset-setup" class="text-[11px] text-slate-400 hover:text-slate-200 underline">
+                ¿Primera vez o cambiar PIN?
+              </button>
             </div>
           </div>
         `;
 
-        let selectedRole = 'owner';
+        bindAdminLogoLongPress(card);
+
+        let selectedRole = initRole;
         const ownerTab = card.querySelector('#role-tab-owner');
         const empTab = card.querySelector('#role-tab-employee');
-        ownerTab.addEventListener('click', () => {
-          selectedRole = 'owner';
-          ownerTab.className = 'py-2 rounded-lg text-xs font-semibold border bg-elevated text-cobalt border-cobalt/45';
-          empTab.className = 'py-2 rounded-lg text-xs font-semibold border bg-base text-slate-400 border-line';
-        });
-        empTab.addEventListener('click', () => {
-          selectedRole = 'employee';
-          empTab.className = 'py-2 rounded-lg text-xs font-semibold border bg-elevated text-amber-fin border-amber-fin/45';
-          ownerTab.className = 'py-2 rounded-lg text-xs font-semibold border bg-base text-slate-400 border-line';
-        });
+        const faceIdWrap = card.querySelector('#auth-faceid-wrap');
+        const empEmptyNote = card.querySelector('#auth-emp-empty-note');
+        const pinFields = card.querySelector('#auth-pin-fields');
+        const pinInp = card.querySelector('#login-pin-inp');
+        const pinSubmitBtn = card.querySelector('#btn-auth-pin-submit');
+
+        const syncRoleUI = () => {
+          ownerTab.classList.toggle('is-active-owner', selectedRole === 'owner');
+          empTab.classList.toggle('is-active-employee', selectedRole === 'employee');
+          faceIdWrap.classList.toggle('hidden', !(selectedRole === 'owner' && hasPasskey));
+          const empBlocked = selectedRole === 'employee' && !hasEmpPin;
+          empEmptyNote.classList.toggle('hidden', !empBlocked);
+          pinFields.classList.toggle('hidden', empBlocked);
+          if (pinInp) {
+            pinInp.placeholder = selectedRole === 'employee' ? 'PIN de Empleado' : `PIN de ${ownerLabel}`;
+            pinInp.value = '';
+          }
+          if (pinSubmitBtn) {
+            pinSubmitBtn.textContent = selectedRole === 'employee' ? 'Entrar como Empleado' : `Entrar como ${ownerLabel}`;
+            pinSubmitBtn.className = `w-full touch-target rounded-xl text-sm font-bold transition-colors ${
+              selectedRole === 'owner' && hasPasskey
+                ? 'bg-elevated text-slate-100 border border-line active:border-cobalt/60'
+                : (selectedRole === 'employee' ? 'bg-amber-fin text-[#07111C]' : 'bg-cobalt text-[#07111C] active:bg-cobalt-hover')
+            }`;
+          }
+        };
+
+        ownerTab.addEventListener('click', () => { selectedRole = 'owner'; syncRoleUI(); });
+        empTab.addEventListener('click', () => { selectedRole = 'employee'; syncRoleUI(); });
 
         const bioBtn = card.querySelector('#btn-auth-faceid');
         if (bioBtn) {
@@ -7825,11 +8155,11 @@
             biometricPromptInFlight = true;
             try {
               await verifyFaceIDPasskey();
-              unlockSession('owner');
+              unlockSession('owner', false);
             } catch (err) {
               const msg = formatWebAuthnError(err, false);
               showToast(msg, 'error');
-              renderAuthGate('login', msg);
+              renderAuthGate('login', msg, 'owner');
             } finally {
               biometricPromptInFlight = false;
             }
@@ -7838,14 +8168,18 @@
 
         card.querySelector('#form-auth-login').addEventListener('submit', async e => {
           e.preventDefault();
-          const pin = card.querySelector('#login-pin-inp').value.trim();
+          const pin = pinInp ? pinInp.value.trim() : '';
+          if (!pin) {
+            renderAuthGate('login', 'Ingresa tu PIN para continuar.', selectedRole);
+            return;
+          }
           const h = await hashSecret(pin);
           if (selectedRole === 'owner') {
-            if (authState.pinHash && h === authState.pinHash) unlockSession('owner');
-            else renderAuthGate('login', 'PIN de dueño incorrecto.');
+            if (authState.pinHash && h === authState.pinHash) unlockSession('owner', false);
+            else renderAuthGate('login', 'PIN de dueño incorrecto.', 'owner');
           } else {
-            if (authState.employeePinHash && h === authState.employeePinHash) unlockSession('employee');
-            else renderAuthGate('login', 'PIN de empleado incorrecto o no configurado.');
+            if (authState.employeePinHash && h === authState.employeePinHash) unlockSession('employee', false);
+            else renderAuthGate('login', 'PIN de empleado incorrecto.', 'employee');
           }
         });
 
@@ -7862,7 +8196,7 @@
       openModal(`
         <div class="px-4 py-3 border-b border-line flex items-center justify-between shrink-0">
           <h3 class="font-display font-semibold text-base text-slate-100">Seguridad, Face ID y Empleado</h3>
-          <button type="button" data-close-modal="true" class="p-2 text-slate-400"><i data-lucide="x" class="w-5 h-5"></i></button>
+          <button type="button" data-close-modal="true" class="p-2 text-slate-400" aria-label="Cerrar"><i data-lucide="x" class="w-5 h-5"></i></button>
         </div>
         <div class="p-4 space-y-3 overflow-y-auto">
           <div class="p-3.5 rounded-xl bg-elevated border border-line space-y-2">
@@ -7877,14 +8211,14 @@
           </div>
 
           <form id="form-sec-pins" class="p-3.5 rounded-xl bg-elevated border border-line space-y-2.5">
-            <div class="text-xs font-semibold text-slate-100">PINs de respaldo</div>
-            <input id="sec-owner-pin" type="password" inputmode="numeric" maxlength="8" placeholder="Nuevo PIN Dueño (opcional)" class="input-field w-full px-3 text-xs font-mono" />
-            <input id="sec-emp-pin" type="password" inputmode="numeric" maxlength="8" placeholder="PIN Empleado (deja vacío para desactivar)" class="input-field w-full px-3 text-xs font-mono" />
+            <div class="text-xs font-semibold text-slate-100">PINs de acceso</div>
+            <input id="sec-owner-pin" type="password" inputmode="numeric" maxlength="8" placeholder="Nuevo PIN Dueño (dejar vacío para mantener)" class="input-field w-full px-3 text-xs font-mono" />
+            <input id="sec-emp-pin" type="password" inputmode="numeric" maxlength="8" placeholder="PIN Empleado (vacío para desactivar)" class="input-field w-full px-3 text-xs font-mono" />
             <button type="submit" class="w-full touch-btn rounded-xl text-xs font-semibold bg-surface text-slate-100 border border-line">Guardar PINs</button>
           </form>
 
           <button type="button" id="btn-sec-lock-now" class="w-full touch-target rounded-xl text-sm font-semibold bg-coral-fin/12 text-coral-fin border border-coral-fin/30">
-            Bloquear sesión ahora
+            Cerrar sesión / Cambiar perfil
           </button>
         </div>
       `);
@@ -7909,6 +8243,7 @@
         }
         authState.employeePinHash = ep ? await hashSecret(ep) : '';
         saveAuthState();
+        if (typeof window.pushStateToFirebase === 'function') window.pushStateToFirebase();
         showToast('PINs actualizados');
         closeModal();
       });
@@ -7917,425 +8252,72 @@
     }
 
     /* ==========================================================================
-       7.9 FIREBASE SYNC (AUTH + FIRESTORE — PLAN SPARK, FOTOS 100% LOCALES)
+       7.9 FIREBASE SETTINGS UI (DELEGA 100% EN js/auth-firebase.js)
        ========================================================================== */
-    const FIREBASE_CFG_KEY = 'elios_firebase_config_v1';
-    let fbApp = null;
-    let fbAuth = null;
-    let fbDb = null;
-    let fbStorage = null;
-    let fbUser = null;
-    let fbSyncTimer = null;
-    let fbSyncStatus = 'local'; // 'local' | 'synced' | 'syncing' | 'error'
-    let fbLastError = '';
-    let fbPushStatus = 'idle';  // 'idle' | 'active' | 'denied' | 'unsupported' | 'error'
-    let fbPushError = '';
+    function openCloudOnboardingModal() {
+      if (typeof window.hasValidFirebaseConfig !== 'function' || !window.hasValidFirebaseConfig() || window.fbUser) return;
+      openModal(`
+        <div class="px-4 py-3 border-b border-line flex items-center justify-between shrink-0">
+          <div class="flex items-center gap-2">
+            <i data-lucide="cloud" class="w-4 h-4 text-cobalt"></i>
+            <h3 class="font-display font-semibold text-base text-slate-100">Vincular Nube (EliOS)</h3>
+          </div>
+          <button type="button" data-close-modal="true" class="p-2 text-slate-400" aria-label="Cerrar"><i data-lucide="x" class="w-5 h-5"></i></button>
+        </div>
+        <div class="p-4 space-y-3.5 text-xs">
+          <p class="text-slate-300 leading-relaxed">
+            Inicia sesión una sola vez en este dispositivo para sincronizar el mismo <strong>uid</strong> entre tu PC y tu teléfono. Tu Face ID / PIN seguirá protegiendo el uso diario.
+          </p>
+          <button type="button" id="btn-onb-google" class="w-full touch-target flex items-center justify-center gap-2 rounded-xl text-sm font-bold bg-cobalt text-[#07111C] active:bg-cobalt-hover">
+            <i data-lucide="shield-check" class="w-4 h-4"></i>
+            <span>Continuar con Google</span>
+          </button>
+          <form id="form-onb-email" class="space-y-2.5 pt-2 border-t border-line">
+            <input id="onb-email" type="email" placeholder="Correo electrónico" class="input-field w-full px-3 text-xs" required />
+            <input id="onb-pass" type="password" placeholder="Contraseña" autocomplete="current-password" class="input-field w-full px-3 text-xs" required />
+            <button type="submit" class="w-full touch-btn rounded-xl text-xs font-semibold bg-elevated text-slate-100 border border-line active:border-cobalt/60">
+              Entrar con Correo y Contraseña
+            </button>
+          </form>
+          <button type="button" data-close-modal="true" class="w-full touch-btn rounded-xl text-xs font-medium text-slate-400">
+            Seguir solo local por ahora
+          </button>
+        </div>
+      `);
 
-    function formatFirebaseError(err) {
-      const code = err && err.code ? String(err.code) : '';
-      const msg = err && err.message ? String(err.message) : '';
-      if (code === 'permission-denied' || /permission/i.test(msg)) {
-        return 'Permiso denegado en Firestore. Publica las reglas de seguridad (request.auth.uid == uid) en tu consola Firebase.';
-      }
-      if (code === 'auth/operation-not-allowed') {
-        return 'Método de inicio de sesión desactivado en Firebase Authentication. Activa Correo/Contraseña o Anónimo en la consola.';
-      }
-      if (code === 'auth/unauthorized-domain') {
-        return 'Dominio no autorizado en Firebase Authentication (agrega aniello465.github.io en Dominios autorizados).';
-      }
-      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-        return 'Correo o contraseña de Firebase incorrectos.';
-      }
-      if (code === 'auth/network-request-failed' || code === 'unavailable') {
-        return 'Sin conexión con Firebase. Tus cambios siguen guardados localmente.';
-      }
-      return msg || code || 'Error desconocido al conectar con Firebase.';
-    }
-
-    function loadFirebaseConfig() {
-      const defaults = {
-        enabled: true,
-        apiKey: 'AIzaSyAEDmpFW1RbPXFXBzlk5TaS1qWZK9_dJpg',
-        authDomain: 'elios-21d44.firebaseapp.com',
-        databaseURL: 'https://elios-21d44-default-rtdb.firebaseio.com',
-        projectId: 'elios-21d44',
-        storageBucket: 'elios-21d44.firebasestorage.app',
-        messagingSenderId: '958345359849',
-        appId: '1:958345359849:web:8eaf9779467dda7c781b78',
-        measurementId: 'G-FR78Z138TD',
-        email: '',
-        uid: '',
-        vapidKey: 'BLvTpDMDts2MYwvUPdQwGC2GvUXWVj6ADlSE3zQrvmz38qEhpDkMqUFruL7iQUpM-suWcYKry1i2zp-fUDrLF1o',
-      };
-      try {
-        const raw = localStorage.getItem(FIREBASE_CFG_KEY);
-        if (!raw) return defaults;
-        const p = JSON.parse(raw);
-        if (!p || typeof p !== 'object') return defaults;
-        // Limpiar cualquier contraseña guardada en texto plano de versiones anteriores
-        if ('password' in p) {
-          delete p.password;
-          try { localStorage.setItem(FIREBASE_CFG_KEY, JSON.stringify(p)); } catch (e2) {}
-        }
-        return { ...defaults, ...p };
-      } catch (e) {
-        return defaults;
-      }
-    }
-
-    function saveFirebaseConfig(cfg) {
-      const clean = {
-        enabled: Boolean(cfg.enabled),
-        apiKey: String(cfg.apiKey || '').trim(),
-        authDomain: String(cfg.authDomain || '').trim(),
-        databaseURL: String(cfg.databaseURL || '').trim(),
-        projectId: String(cfg.projectId || '').trim(),
-        storageBucket: String(cfg.storageBucket || '').trim(),
-        messagingSenderId: String(cfg.messagingSenderId || '').trim(),
-        appId: String(cfg.appId || '').trim(),
-        measurementId: String(cfg.measurementId || '').trim(),
-        email: String(cfg.email || '').trim(),
-        uid: String(cfg.uid || '').trim(),
-        vapidKey: String(cfg.vapidKey || '').trim(),
-      };
-      try { localStorage.setItem(FIREBASE_CFG_KEY, JSON.stringify(clean)); } catch (e) {}
-      return clean;
-    }
-
-    function hasValidFirebaseConfig(cfg = loadFirebaseConfig()) {
-      return Boolean(cfg.enabled && cfg.apiKey && cfg.projectId && cfg.appId);
-    }
-
-    async function initFirebaseAndAuth(cfgOverride = null, runtimePassword = '') {
-      const cfg = cfgOverride || loadFirebaseConfig();
-      if (!hasValidFirebaseConfig(cfg)) {
-        fbSyncStatus = 'local';
-        fbLastError = '';
-        return { ok: false, reason: 'Firebase desactivado o sin configurar' };
-      }
-      if (typeof firebase === 'undefined') {
-        fbSyncStatus = 'error';
-        fbLastError = 'El SDK de Firebase no cargó (revisa tu conexión a internet).';
-        return { ok: false, reason: fbLastError };
-      }
-
-      try {
-        if (!firebase.apps.length) {
-          fbApp = firebase.initializeApp({
-            apiKey: cfg.apiKey,
-            authDomain: cfg.authDomain || `${cfg.projectId}.firebaseapp.com`,
-            ...(cfg.databaseURL ? { databaseURL: cfg.databaseURL } : {}),
-            projectId: cfg.projectId,
-            storageBucket: cfg.storageBucket || `${cfg.projectId}.firebasestorage.app`,
-            ...(cfg.messagingSenderId ? { messagingSenderId: cfg.messagingSenderId } : {}),
-            appId: cfg.appId,
-            measurementId: cfg.measurementId || 'G-FR78Z138TD',
-          });
-        } else {
-          fbApp = firebase.app();
-        }
-        fbAuth = firebase.auth();
-        fbDb = firebase.firestore();
-        // Plan Spark: las fotos de facturas se guardan 100% en IndexedDB local (sin Firebase Storage)
-        fbStorage = null;
-
-        const cleanPass = String(runtimePassword || '').trim();
-        if (cfg.email && cleanPass) {
-          const cred = await fbAuth.signInWithEmailAndPassword(cfg.email, cleanPass);
-          fbUser = cred.user;
-        } else if (fbAuth.currentUser) {
-          fbUser = fbAuth.currentUser;
-        } else {
-          fbUser = null; fbSyncStatus = 'local'; fbLastError = ''; return { ok: false, needsAuth: true, reason: 'Vincula tu cuenta Google o Correo para sincronizar en la nube.' };
-        }
-        fbSyncStatus = 'synced';
-        fbLastError = '';
-
-        // Solo refrescar Push automáticamente si el permiso ya fue concedido por el usuario
-        if (cfg.vapidKey && 'Notification' in window && Notification.permission === 'granted') {
-          registerIOSPushToken(cfg.vapidKey, false);
-        }
-        return { ok: true, uid: fbUser ? fbUser.uid : '' };
-      } catch (err) {
-        console.error('Firebase init/auth error:', err);
-        fbSyncStatus = 'error';
-        fbLastError = formatFirebaseError(err);
-        return { ok: false, reason: fbLastError };
-      }
-    }
-
-    function getFirebaseUid() {
-      const cfg = loadFirebaseConfig();
-      return (fbUser && fbUser.uid) || cfg.uid || 'default_user';
-    }
-
-    async function pushStateToFirebase() {
-      const cfg = loadFirebaseConfig();
-      if (!hasValidFirebaseConfig(cfg) || !fbDb) return { ok: false, reason: 'Firebase no inicializado' };
-      fbSyncStatus = 'syncing';
-      try {
-        const uidDoc = getFirebaseUid();
-        const payload = {
-          state,
-          authMeta: {
-            initialized: authState.initialized,
-            ownerName: authState.ownerName,
-            pinHash: authState.pinHash || '',
-            employeePinHash: authState.employeePinHash || '',
-            requireBiometricOnOpen: true,
-            passkey: authState.passkey || null,
-          },
-          updatedAt: new Date().toISOString(),
-        };
-        await fbDb.collection('users').doc(uidDoc).collection('ledger').doc('state').set(payload, { merge: true });
-        fbSyncStatus = 'synced';
-        fbLastError = '';
-        return { ok: true };
-      } catch (err) {
-        console.warn('No se pudo subir estado a Firestore:', err);
-        fbSyncStatus = 'error';
-        fbLastError = formatFirebaseError(err);
-        return { ok: false, reason: fbLastError };
-      }
-    }
-
-    function scheduleFirebasePush() {
-      if (!hasValidFirebaseConfig() || !fbDb) return;
-      if (fbSyncTimer) clearTimeout(fbSyncTimer);
-      fbSyncTimer = setTimeout(() => { pushStateToFirebase(); }, 1100);
-    }
-
-    async function pullStateFromFirebase() {
-      const cfg = loadFirebaseConfig();
-      if (!hasValidFirebaseConfig(cfg) || !fbDb) return { ok: false, reason: 'Firebase no inicializado' };
-      fbSyncStatus = 'syncing';
-      try {
-        const uidDoc = getFirebaseUid();
-        const snap = await fbDb.collection('users').doc(uidDoc).collection('ledger').doc('state').get();
-        if (!snap.exists) {
-          fbSyncStatus = 'synced';
-          fbLastError = '';
-          return { ok: true, empty: true };
-        }
-        const data = snap.data() || {};
-        if (data.state && Array.isArray(data.state.products)) {
-          state = data.state;
-          migrateLegacyExpenses(state);
-          ensureSettings(state);
-          // Evitar bucle: guardar en localStorage SIN disparar un push de vuelta a Firestore
-          if (fbSyncTimer) { clearTimeout(fbSyncTimer); fbSyncTimer = null; }
-          saveState({ skipCloudPush: true });
-        }
-        if (data.authMeta && typeof data.authMeta === 'object') {
-          const mergedPinHash = ((Number(data?.updatedAt || 0) >= Number(authState?.updatedAt || 0) && data?.authMeta?.pinHash) ? data.authMeta.pinHash : (data?.authMeta?.pinHash || authState?.pinHash)) || '';
-          const mergedEmpHash = authState.employeePinHash || data.authMeta.employeePinHash || '';
-          authState = {
-            ...authState,
-            initialized: Boolean(mergedPinHash && (data.authMeta.initialized || authState.initialized)),
-            ownerName: data.authMeta.ownerName || authState.ownerName,
-            pinHash: mergedPinHash,
-            employeePinHash: mergedEmpHash,
-            passkey: authState.passkey || data.authMeta.passkey || null,
-            requireBiometricOnOpen: true,
-          };
-          saveAuthState();
-        }
-        // Descargar solo metadatos de facturas (las fotos permanecen comprimidas en IndexedDB local)
-        const invSnap = await fbDb.collection('users').doc(uidDoc).collection('invoices').get();
-        if (!invSnap.empty) {
-          const remoteInvs = invSnap.docs.map(d => d.data()).filter(Boolean);
-          const localMap = new Map(invoiceCache.map(x => [x.id, x]));
-          remoteInvs.forEach(r => {
-            const loc = localMap.get(r.id);
-            localMap.set(r.id, loc ? { ...r, imageBlob: loc.imageBlob || null, thumbDataUrl: loc.thumbDataUrl || r.thumbDataUrl || '' } : r);
-          });
-          invoiceCache = Array.from(localMap.values());
-          sortInvoiceCache();
-          invoicesLoaded = true;
-        }
-        fbSyncStatus = 'synced';
-        fbLastError = '';
+      document.getElementById('btn-onb-google').addEventListener('click', async () => {
+        const res = await window.signInCloudWithGoogle();
+        if (!res || !res.ok) { showToast((res && res.reason) || 'Error con Google', 'error'); return; }
+        await window.pullStateFromFirebase();
+        closeModal();
+        showToast('Nube vinculada con Google');
         renderApp({ noReveal: true });
-        return { ok: true };
-      } catch (err) {
-        console.warn('No se pudo descargar de Firestore:', err);
-        fbSyncStatus = 'error';
-        fbLastError = formatFirebaseError(err);
-        return { ok: false, reason: fbLastError };
-      }
+      });
+
+      document.getElementById('form-onb-email').addEventListener('submit', async e => {
+        e.preventDefault();
+        const email = document.getElementById('onb-email').value.trim();
+        const pass = document.getElementById('onb-pass').value.trim();
+        const nextCfg = window.saveFirebaseConfig({ ...window.loadFirebaseConfig(), email });
+        const res = await window.initFirebaseAndAuth(nextCfg, pass);
+        if (!res || !res.ok) { showToast((res && res.reason) || 'Error de acceso', 'error'); return; }
+        await window.pullStateFromFirebase();
+        closeModal();
+        showToast('Nube vinculada con correo');
+        renderApp({ noReveal: true });
+      });
     }
 
-    async function syncInvoiceMetaAndStorage(record) {
-      const cfg = loadFirebaseConfig();
-      if (!hasValidFirebaseConfig(cfg) || !fbDb) return;
-      try {
-        const uidDoc = getFirebaseUid();
-        // Plan Spark gratuito: solo se sincronizan metadatos livianos en Firestore (fotos 100% locales en IndexedDB)
-        const metaDoc = {
-          id: record.id,
-          supplier: record.supplier,
-          supplierKey: record.supplierKey,
-          docType: record.docType,
-          docDate: record.docDate,
-          monthKey: record.monthKey,
-          invoiceNumber: record.invoiceNumber || '',
-          totalAmount: record.totalAmount ?? null,
-          linkedBatchId: record.linkedBatchId || null,
-          notes: record.notes || '',
-          fileName: record.fileName || 'factura.jpg',
-          sizeBytes: record.sizeBytes || 0,
-          width: record.width || 0,
-          height: record.height || 0,
-          createdAt: record.createdAt || new Date().toISOString(),
-          aiStatus: record.aiStatus || 'manual',
-          extractedItems: record.extractedItems || [],
-          storageMode: 'local-indexeddb',
-          updatedAt: new Date().toISOString(),
-        };
-        await fbDb.collection('users').doc(uidDoc).collection('invoices').doc(record.id).set(metaDoc, { merge: true });
-      } catch (err) {
-        console.warn('Error sincronizando metadatos de factura en Firestore:', err);
-        fbLastError = formatFirebaseError(err);
-        showToast('Factura guardada en el teléfono (error al subir resumen a la nube)', 'info');
-      }
-    }
+    function openFirebaseSettingsModal(onDoneCallback = null) {
+      const cfg = window.loadFirebaseConfig();
+      const curUser = window.fbUser;
+      const curErr = window.fbLastError || '';
+      const curPushStatus = window.fbPushStatus || 'idle';
+      const curPushErr = window.fbPushError || '';
+      const userLabel = curUser
+        ? `Conectado como ${curUser.email || curUser.uid}`
+        : 'Sin sesión activa en la nube';
 
-    async function registerIOSPushToken(vapidKey, notifyUser = false) {
-      if (!vapidKey) {
-        fbPushStatus = 'error';
-        fbPushError = 'Falta configurar la VAPID Key.';
-        if (notifyUser) showToast(fbPushError, 'error');
-        return null;
-      }
-      if (!fbApp || !fbDb || typeof firebase.messaging !== 'function') {
-        fbPushStatus = 'unsupported';
-        fbPushError = 'Firebase Messaging no está disponible en este navegador.';
-        if (notifyUser) showToast(fbPushError, 'error');
-        return null;
-      }
-      if (!('Notification' in window) || !('serviceWorker' in navigator) || !window.isSecureContext) {
-        fbPushStatus = 'unsupported';
-        fbPushError = 'Las notificaciones Push requieren HTTPS y PWA instalada en el teléfono.';
-        if (notifyUser) showToast(fbPushError, 'info');
-        return null;
-      }
-      try {
-        const perm = await Notification.requestPermission();
-        if (perm !== 'granted') {
-          fbPushStatus = 'denied';
-          fbPushError = 'Permiso de notificaciones denegado en el teléfono.';
-          if (notifyUser) showToast(fbPushError, 'error');
-          return null;
-        }
-        const reg = await navigator.serviceWorker.register('./firebase-messaging-sw.js');
-        const messaging = firebase.messaging();
-        const token = await messaging.getToken({ vapidKey, serviceWorkerRegistration: reg });
-        if (!token) {
-          throw new Error('No se obtuvo token de notificaciones Push.');
-        }
-        await fbDb.collection('users').doc(getFirebaseUid()).collection('fcmTokens').doc(token).set({
-          token,
-          platform: /iP(hone|ad|od)/.test(navigator.userAgent) ? 'ios' : 'web',
-          updatedAt: new Date().toISOString(),
-        }, { merge: true });
-        fbPushStatus = 'active';
-        fbPushError = '';
-        if (notifyUser) showToast('Notificaciones Push activadas en este dispositivo');
-        return token;
-      } catch (err) {
-        console.warn('Error activando Push:', err);
-        fbPushStatus = 'error';
-        fbPushError = formatFirebaseError(err);
-        if (notifyUser) showToast(`Push: ${fbPushError}`, 'error');
-        return null;
-      }
-    }
-
-    function getFirestoreRulesSnippet() {
-      return `rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /users/{uid}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
-    }
-  }
-}`;
-    }
-
-    async function signInCloudWithGoogle() {
-  if (!fbAuth) return { ok: false, reason: 'Firebase no inicializado' };
-  await fbAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
-  const provider = new firebase.auth.GoogleAuthProvider();
-  const cred = await fbAuth.signInWithPopup(provider);
-  fbUser = cred.user;
-  const cfg = loadFirebaseConfig();
-  saveFirebaseConfig({ ...cfg, email: fbUser.email || '', uid: fbUser.uid || '' });
-  return { ok: true, uid: fbUser.uid };
-}
-
-function openCloudOnboardingModal() {
-  if (!hasValidFirebaseConfig() || fbUser) return;
-  openModal(`
-    <div class="px-4 py-3 border-b border-line flex items-center justify-between shrink-0">
-      <div class="flex items-center gap-2">
-        <i data-lucide="cloud" class="w-4 h-4 text-cobalt"></i>
-        <h3 class="font-display font-semibold text-base text-slate-100">Vincular Nube (EliOS)</h3>
-      </div>
-      <button type="button" data-close-modal="true" class="p-2 text-slate-400" aria-label="Cerrar"><i data-lucide="x" class="w-5 h-5"></i></button>
-    </div>
-    <div class="p-4 space-y-3.5 text-xs">
-      <p class="text-slate-300 leading-relaxed">
-        Inicia sesión una sola vez en este dispositivo para sincronizar el mismo <strong>uid</strong> entre tu PC y tu teléfono. Tu Face ID / PIN seguirá protegiendo el uso diario.
-      </p>
-      <button type="button" id="btn-onb-google" class="w-full touch-target flex items-center justify-center gap-2 rounded-xl text-sm font-bold bg-cobalt text-[#07111C] active:bg-cobalt-hover">
-        <i data-lucide="shield-check" class="w-4 h-4"></i>
-        <span>Continuar con Google</span>
-      </button>
-      <form id="form-onb-email" class="space-y-2.5 pt-2 border-t border-line">
-        <input id="onb-email" type="email" placeholder="Correo electrónico" class="input-field w-full px-3 text-xs" required />
-        <input id="onb-pass" type="password" placeholder="Contraseña" autocomplete="current-password" class="input-field w-full px-3 text-xs" required />
-        <button type="submit" class="w-full touch-btn rounded-xl text-xs font-semibold bg-elevated text-slate-100 border border-line active:border-cobalt/60">
-          Entrar con Correo y Contraseña
-        </button>
-      </form>
-      <button type="button" data-close-modal="true" class="w-full touch-btn rounded-xl text-xs font-medium text-slate-400">
-        Seguir solo local por ahora
-      </button>
-    </div>
-  `);
-
-  document.getElementById('btn-onb-google').addEventListener('click', async () => {
-    try {
-      await signInCloudWithGoogle();
-      await pullStateFromFirebase();
-      closeModal();
-      showToast('Nube vinculada con Google');
-      renderApp();
-    } catch (err) {
-      showToast(formatFirebaseError(err), 'error');
-    }
-  });
-
-  document.getElementById('form-onb-email').addEventListener('submit', async e => {
-    e.preventDefault();
-    const email = document.getElementById('onb-email').value.trim();
-    const pass = document.getElementById('onb-pass').value.trim();
-    const nextCfg = saveFirebaseConfig({ ...loadFirebaseConfig(), email });
-    const res = await initFirebaseAndAuth(nextCfg, pass);
-    if (!res.ok) { showToast(res.reason, 'error'); return; }
-    await pullStateFromFirebase();
-    closeModal();
-    showToast('Nube vinculada con correo');
-    renderApp();
-  });
-}
-
-function openFirebaseSettingsModal(onDoneCallback = null) {
-      const cfg = loadFirebaseConfig();
-      const isAnon = Boolean(fbUser && fbUser.isAnonymous);
-      const userLabel = fbUser
-        ? (fbUser.email ? `Conectado como ${fbUser.email}` : 'Sesión anónima temporal (recomendado usar correo/clave)')
-        : 'Sin sesión activa';
       openModal(`
         <div class="px-4 py-3 border-b border-line flex items-center justify-between shrink-0">
           <div class="flex items-center gap-2">
@@ -8347,14 +8329,13 @@ function openFirebaseSettingsModal(onDoneCallback = null) {
         <form id="form-fb-settings" novalidate class="flex-1 flex flex-col min-h-0">
           <div class="p-4 space-y-3 overflow-y-auto flex-1 text-xs">
             <div class="p-3 rounded-xl bg-elevated/70 border border-line text-[11px] text-slate-300 leading-relaxed">
-              Sincroniza tus datos y resúmenes de facturas en <strong>Firestore (Plan Spark gratuito)</strong>. Las fotos siguen 100% locales en tu teléfono y la <strong>API Key de Gemini</strong> nunca se sube a la nube.
+              Sincroniza tus datos, PINs y configuración de IA en <strong>Firestore (Plan Spark gratuito)</strong> en tiempo real entre PC y teléfono.
             </div>
 
-            <div class="p-3 rounded-xl border text-[11px] space-y-1 ${fbLastError ? 'bg-coral-fin/12 border-coral-fin/40 text-coral-fin' : (isAnon ? 'bg-amber-fin/12 border-amber-fin/40 text-amber-fin' : 'bg-emerald-fin/10 border-emerald-fin/35 text-emerald-fin')}">
+            <div class="p-3 rounded-xl border text-[11px] space-y-1 ${curErr ? 'bg-coral-fin/12 border-coral-fin/40 text-coral-fin' : (curUser ? 'bg-emerald-fin/10 border-emerald-fin/35 text-emerald-fin' : 'bg-elevated border-line text-slate-300')}">
               <div class="font-semibold">${escapeHTML(userLabel)}</div>
-              ${fbLastError ? `<div class="leading-snug">${escapeHTML(fbLastError)}</div>` : ''}
-              ${isAnon && !fbLastError ? `<div class="text-slate-300 leading-snug">Si borras el caché del navegador podrías perder el acceso a esta copia en la nube. Configura un correo y contraseña en Firebase Auth para vincular tu cuenta fija.</div>` : ''}
-              ${fbPushError ? `<div class="text-amber-fin leading-snug pt-1 border-t border-line/40">Push: ${escapeHTML(fbPushError)}</div>` : ''}
+              ${curErr ? `<div class="leading-snug">${escapeHTML(curErr)}</div>` : ''}
+              ${curPushErr ? `<div class="text-amber-fin leading-snug pt-1 border-t border-line/40">Push: ${escapeHTML(curPushErr)}</div>` : ''}
             </div>
 
             <label class="flex items-center gap-2.5 p-3 rounded-xl bg-elevated border border-line cursor-pointer">
@@ -8377,18 +8358,19 @@ function openFirebaseSettingsModal(onDoneCallback = null) {
             </div>
             <input id="fb-vapid-key" type="text" value="${escapeHTML(cfg.vapidKey || '')}" placeholder="VAPID Key para Push (opc.)" class="input-field w-full px-3 font-mono" />
 
+            <button type="button" id="btn-fb-google" class="w-full touch-btn rounded-xl font-bold bg-cobalt text-[#07111C] active:bg-cobalt-hover">Continuar con Google</button>
             <div class="grid grid-cols-2 gap-2">
-              <button type="button" id="btn-fb-google" class="w-full touch-btn rounded-xl font-semibold bg-cobalt text-[#07111C] active:bg-cobalt-hover mb-2">Continuar con Google</button>
-        <button type="button" id="btn-fb-sync-now" class="touch-btn rounded-xl font-semibold bg-surface text-cobalt border border-cobalt/40">
-                Sincronizar Ahora
-              </button>
-              <button type="button" id="btn-fb-copy-rules" class="touch-btn rounded-xl font-semibold bg-elevated text-slate-200 border border-line">
-                Copiar Reglas
-              </button>
+              <button type="button" id="btn-fb-sync-now" class="touch-btn rounded-xl font-semibold bg-surface text-cobalt border border-cobalt/40">Sincronizar Ahora</button>
+              <button type="button" id="btn-fb-copy-rules" class="touch-btn rounded-xl font-semibold bg-elevated text-slate-200 border border-line">Copiar Reglas</button>
             </div>
             <button type="button" id="btn-fb-enable-push" class="w-full touch-btn rounded-xl font-semibold bg-elevated text-slate-200 border border-line active:border-cobalt/50">
-              ${fbPushStatus === 'active' ? 'Notificaciones Push activas (Reverificar)' : 'Activar notificaciones Push en este teléfono'}
+              ${curPushStatus === 'active' ? 'Notificaciones Push activas (Reverificar)' : 'Activar notificaciones Push en este teléfono'}
             </button>
+            ${curUser ? `
+              <button type="button" id="btn-fb-signout" class="w-full touch-btn rounded-xl font-semibold bg-coral-fin/10 text-coral-fin border border-coral-fin/30">
+                Cerrar sesión de Firebase
+              </button>
+            ` : ''}
           </div>
           <div class="px-4 py-3.5 border-t border-line bg-base/70 grid grid-cols-2 gap-2.5 shrink-0">
             <button type="button" id="btn-fb-cancel" class="touch-target rounded-xl text-sm bg-elevated text-slate-300 border border-line">Cancelar</button>
@@ -8420,8 +8402,7 @@ function openFirebaseSettingsModal(onDoneCallback = null) {
       document.getElementById('btn-fb-cancel').addEventListener('click', closeFb);
 
       document.getElementById('btn-fb-copy-rules').addEventListener('click', async () => {
-        const bundle = `// FIRESTORE RULES (Plan Spark)
-${getFirestoreRulesSnippet()}`;
+        const bundle = `// FIRESTORE RULES (Plan Spark)\n${window.getFirestoreRulesSnippet()}`;
         const ok = await copyTextToClipboard(bundle);
         showToast(ok ? 'Reglas de Firestore copiadas' : 'No se pudo copiar', ok ? 'success' : 'error');
       });
@@ -8432,40 +8413,39 @@ ${getFirestoreRulesSnippet()}`;
       };
 
       document.getElementById('btn-fb-enable-push').addEventListener('click', async () => {
-        const nextCfg = saveFirebaseConfig(readForm());
-        const res = await initFirebaseAndAuth(nextCfg, getRuntimePass());
+        const nextCfg = window.saveFirebaseConfig(readForm());
+        const res = await window.initFirebaseAndAuth(nextCfg, getRuntimePass());
         if (!res.ok) { showToast(res.reason, 'error'); openFirebaseSettingsModal(onDoneCallback); return; }
-        await registerIOSPushToken(nextCfg.vapidKey, true);
+        await window.registerIOSPushToken(nextCfg.vapidKey, true);
         openFirebaseSettingsModal(onDoneCallback);
       });
 
-      const fbGoogleBtn = document.getElementById('btn-fb-google');
-      if (fbGoogleBtn) {
-        fbGoogleBtn.addEventListener('click', async () => {
-          try {
-            const nextCfg = saveFirebaseConfig(readForm());
-            const initRes = await initFirebaseAndAuth(nextCfg);
-            if (!fbAuth) { showToast('Firebase Auth no inicializado', 'error'); return; }
-            await fbAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
-            const cred = await fbAuth.signInWithPopup(new firebase.auth.GoogleAuthProvider());
-            fbUser = cred.user;
-            saveFirebaseConfig({ ...loadFirebaseConfig(), email: fbUser.email || '', uid: fbUser.uid || '' });
-            await pullStateFromFirebase();
-            await pushStateToFirebase();
-            showToast('Conectado con Google');
-            openFirebaseSettingsModal(onDoneCallback);
-          } catch (err) {
-            showToast(formatFirebaseError(err), 'error');
-          }
+      document.getElementById('btn-fb-google').addEventListener('click', async () => {
+        window.saveFirebaseConfig(readForm());
+        const res = await window.signInCloudWithGoogle();
+        if (!res || !res.ok) { showToast((res && res.reason) || 'Error con Google', 'error'); return; }
+        await window.pullStateFromFirebase();
+        await window.pushStateToFirebase();
+        showToast('Conectado con Google');
+        openFirebaseSettingsModal(onDoneCallback);
+      });
+
+      const signoutBtn = document.getElementById('btn-fb-signout');
+      if (signoutBtn) {
+        signoutBtn.addEventListener('click', async () => {
+          await window.signOutCloud();
+          showToast('Sesión de Firebase cerrada', 'info');
+          openFirebaseSettingsModal(onDoneCallback);
         });
       }
+
       document.getElementById('btn-fb-sync-now').addEventListener('click', async () => {
-        const nextCfg = saveFirebaseConfig(readForm());
-        const res = await initFirebaseAndAuth(nextCfg, getRuntimePass());
+        const nextCfg = window.saveFirebaseConfig(readForm());
+        const res = await window.initFirebaseAndAuth(nextCfg, getRuntimePass());
         if (!res.ok) { showToast(res.reason, 'error'); openFirebaseSettingsModal(onDoneCallback); return; }
-        const pullRes = await pullStateFromFirebase();
+        const pullRes = await window.pullStateFromFirebase();
         if (!pullRes.ok) { showToast(pullRes.reason, 'error'); openFirebaseSettingsModal(onDoneCallback); return; }
-        const pushRes = await pushStateToFirebase();
+        const pushRes = await window.pushStateToFirebase();
         if (!pushRes.ok) { showToast(pushRes.reason, 'error'); openFirebaseSettingsModal(onDoneCallback); return; }
         showToast('Firebase conectado y sincronizado');
         openFirebaseSettingsModal(onDoneCallback);
@@ -8473,12 +8453,14 @@ ${getFirestoreRulesSnippet()}`;
 
       document.getElementById('form-fb-settings').addEventListener('submit', async e => {
         e.preventDefault();
-        const nextCfg = saveFirebaseConfig(readForm());
+        const nextCfg = window.saveFirebaseConfig(readForm());
         if (nextCfg.enabled) {
-          const res = await initFirebaseAndAuth(nextCfg, getRuntimePass());
-          if (!res.ok) { showToast(res.reason, 'error'); openFirebaseSettingsModal(onDoneCallback); return; }
-          const pushRes = await pushStateToFirebase();
-          if (!pushRes.ok) { showToast(pushRes.reason, 'error'); openFirebaseSettingsModal(onDoneCallback); return; }
+          const res = await window.initFirebaseAndAuth(nextCfg, getRuntimePass());
+          if (!res.ok && !res.needsAuth) { showToast(res.reason, 'error'); openFirebaseSettingsModal(onDoneCallback); return; }
+          if (res.ok) {
+            const pushRes = await window.pushStateToFirebase();
+            if (!pushRes.ok) { showToast(pushRes.reason, 'error'); openFirebaseSettingsModal(onDoneCallback); return; }
+          }
         }
         showToast('Configuración de Firebase guardada');
         closeFb();
@@ -8504,14 +8486,22 @@ ${getFirestoreRulesSnippet()}`;
         }
       } catch (e) {}
 
-      document.querySelectorAll('[data-nav]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          uiState.currentView = btn.dataset.nav;
-          renderApp();
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        });
+      // Navegación inferior con desplazamiento horizontal direccional
+      document.querySelectorAll('#mobile-nav [data-nav]').forEach(btn => {
+        btn.addEventListener('click', () => navigateToView(btn.dataset.nav));
       });
 
+      // Badge de perfil en header permite cambiar de perfil / bloquear rápidamente
+      const roleBadge = document.getElementById('header-role-badge');
+      if (roleBadge) {
+        const handleSwitch = () => {
+          openConfirmModal('Cambiar perfil', '¿Deseas bloquear la sesión actual para volver a la pantalla de acceso?', () => lockAppSession('login'));
+        };
+        roleBadge.addEventListener('click', handleSwitch);
+        roleBadge.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSwitch(); }
+        });
+      }
 
       document.getElementById('btn-open-data').addEventListener('click', openDataModal);
       document.getElementById('btn-quick-search').addEventListener('click', openQuickSearch);
@@ -8541,7 +8531,7 @@ ${getFirestoreRulesSnippet()}`;
             openConfirmModal('Restaurar respaldo JSON', 'Se sobrescribirán los datos actuales con el respaldo seleccionado. ¿Continuar?', () => {
               migrateLegacyExpenses(parsed);
               ensureSettings(parsed);
-              state = parsed; saveState(); showToast('Respaldo restaurado'); renderApp();
+              state = parsed; saveState(); showToast('Respaldo restaurado'); renderApp({ noReveal: true });
             });
           } catch (err) {
             showToast('Error al leer el archivo JSON', 'error');
@@ -8594,11 +8584,10 @@ ${getFirestoreRulesSnippet()}`;
           invoiceCameraReturnWarning = msg;
           uiState.currentView = 'inventario';
           uiState.invTab = 'archivo';
-          renderApp();
+          renderApp({ noReveal: true });
           showToast(msg, 'error');
         } finally {
           setInvoiceProcessing(false);
-          // Clear AFTER async read completes (never before!)
           inputEl.value = '';
         }
       };
@@ -8619,27 +8608,31 @@ ${getFirestoreRulesSnippet()}`;
             clearCameraIntentFlag();
             invoiceCameraReturnWarning = 'No se recibió la foto desde la cámara. Si usas un visor integrado o tu navegador descartó la captura, elige la foto con "Elegir de Galería" o abre EliOS desde Chrome/Safari.';
             if (uiState.currentView === 'inventario' && uiState.invTab === 'archivo') {
-              renderApp();
+              renderApp({ noReveal: true });
             }
             showToast('No se recibió la foto. Usa "Elegir de Galería".', 'info');
           }
         }, 1600);
       };
-      const isCameraFlowActive = () => {
+
+      const isTransientFlowActive = () => {
         let camPending = false;
         try { camPending = Boolean(sessionStorage.getItem(CAM_PENDING_KEY)); } catch (e) {}
-        return Boolean(camPending || invoiceProcessingActive || liveCameraStream);
+        return Boolean(camPending || invoiceProcessingActive || liveCameraStream || window.__eliosAuthPopupActive);
       };
 
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
-          if (isCameraFlowActive()) return;
+          if (isTransientFlowActive()) return;
           lockAppSession();
         } else if (document.visibilityState === 'visible') {
           checkMissedCameraReturn();
-          if (!sessionAuth.authenticated) {
-            renderAuthGate(authState.initialized ? 'login' : 'setup');
-            if (authState.initialized) attemptAutoFaceID();
+          if (!sessionAuth.authenticated && !window.__eliosAuthPopupActive) {
+            const root = document.getElementById('auth-gate-root');
+            const isAlreadyVisible = root && root.classList.contains('is-visible');
+            if (!isAlreadyVisible) {
+              renderAuthGate(authState.initialized ? 'login' : 'setup');
+            }
           }
         }
       });
@@ -8648,9 +8641,8 @@ ${getFirestoreRulesSnippet()}`;
 
       window.addEventListener('pageshow', ev => {
         checkMissedCameraReturn();
-        if (ev.persisted && !isCameraFlowActive()) {
+        if (ev.persisted && !isTransientFlowActive()) {
           lockAppSession();
-          if (authState.initialized) attemptAutoFaceID();
         }
       });
 
@@ -8664,18 +8656,18 @@ ${getFirestoreRulesSnippet()}`;
       applyRoleBodyClass();
       clearProtectedView();
       loadInvoicesFromIDB(false);
-      if (hasValidFirebaseConfig()) {
-        initFirebaseAndAuth().then(r => {
-          if (r.ok) {
-            pullStateFromFirebase().then(pr => {
-              if (pr && !pr.ok && pr.reason) showToast(`Nube: ${pr.reason}`, 'error');
-            });
-          } else if (r.reason) {
+
+      if (typeof window.hasValidFirebaseConfig === 'function' && window.hasValidFirebaseConfig()) {
+        window.initFirebaseAndAuth().then(r => {
+          if (r && r.ok) {
+            window.pullStateFromFirebase();
+          } else if (r && !r.needsAuth && r.reason) {
             showToast(`Firebase: ${r.reason}`, 'error');
           }
         });
       }
-      // Exigir SIEMPRE configuración inicial (PIN/Face ID) o desbloqueo antes de dibujar datos
+
+      // Exigir SIEMPRE configuración inicial o inicio de sesión antes de dibujar datos
       if (!authState.initialized) {
         renderAuthGate('setup');
       } else if (!sessionAuth.authenticated) {
@@ -8687,7 +8679,7 @@ ${getFirestoreRulesSnippet()}`;
     }
 
     window.addEventListener('DOMContentLoaded', init);
-  
+
 /* ELIOS_PATCH_OCR_CHARGES_V1 */
 window.eliosNormalizeOcrCharges = function(payload) {
   const data = Object.assign({}, payload || {});

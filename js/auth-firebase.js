@@ -1,17 +1,11 @@
 /* EliOS — Módulo limpio de Auth + Sincronización en Tiempo Real + AI Config (elios-21d44)
  * Única fuente de verdad para Firebase Auth, Firestore onSnapshot, AI Config y visibilidad Admin.
- * Incluye:
- * - Cero signInAnonymously()
- * - Persistence.LOCAL (no pide login cada vez que abres la app)
- * - Candado anti-doble-popup para Google Sign-In
- * - Sincronización automática en tiempo real con Firestore onSnapshot (sin doble disparo)
- * - Sincronización ofuscada de elios_ai_config_v1 (API Key de Gemini) entre Admin y Elías
- * - Opción A: Oculta Firebase / Configurar IA para Elías (visible solo para admin o ?admin=1)
- * - Puente directo con app.js vía window.__eliosBridge (cero desfase de let state / let authState)
  */
 (() => {
   const FB_CFG_KEY = 'elios_firebase_config_v1';
   const AI_CFG_KEY = 'elios_ai_config_v1';
+  const AI_DIRTY_KEY = 'elios_ai_dirty_v1';
+  const ADMIN_SESSION_KEY = 'elios_admin_session_v1';
   const ADMIN_EMAILS = ['aniello4652005@gmail.com'];
 
   const DEFAULT_FB_CFG = {
@@ -43,8 +37,9 @@
   window.fbLastError = window.fbLastError || '';
   window.fbPushStatus = window.fbPushStatus || 'idle';
   window.fbPushError = window.fbPushError || '';
+  window.__eliosAuthPopupActive = false;
 
-  /* --- Puente seguro con app.js (let state / let authState / let sessionAuth) --- */
+  /* --- Puente seguro con app.js --- */
   function readAppState() {
     if (window.__eliosBridge && typeof window.__eliosBridge.getState === 'function') {
       return window.__eliosBridge.getState();
@@ -82,7 +77,7 @@
     return Boolean(window.sessionAuth && window.sessionAuth.authenticated);
   }
 
-  /* --- Ofuscación ligera por UID para no guardar la API Key en texto plano en Firestore --- */
+  /* --- Ofuscación ligera por UID para sincronizar la API Key en Firestore --- */
   function obfuscateWithUid(plainStr, uid) {
     if (!plainStr || !uid) return '';
     try {
@@ -112,24 +107,30 @@
     }
   }
 
-  function getEncodedLocalAIConfig(uid) {
+  function readLocalAIConfigRaw() {
     try {
       const raw = localStorage.getItem(AI_CFG_KEY);
       if (!raw) return null;
       const cfg = JSON.parse(raw);
-      if (!cfg || typeof cfg !== 'object') return null;
-      if (!cfg.apiKey && !cfg.proxyUrl) return null;
-      return {
-        provider: cfg.provider || 'gemini',
-        model: cfg.model || 'gemini-3.8-flash',
-        fallbackModel: cfg.fallbackModel || 'gemini-3.5-flash-lite',
-        autoScan: cfg.autoScan !== false,
-        encKey: cfg.apiKey ? obfuscateWithUid(cfg.apiKey, uid) : '',
-        encProxy: cfg.proxyUrl ? obfuscateWithUid(cfg.proxyUrl, uid) : '',
-      };
+      return cfg && typeof cfg === 'object' ? cfg : null;
     } catch {
       return null;
     }
+  }
+
+  function getEncodedLocalAIConfig(uid) {
+    const cfg = readLocalAIConfigRaw();
+    if (!cfg || !uid) return null;
+    if (!cfg.apiKey && !cfg.proxyUrl) return null;
+    return {
+      provider: cfg.provider || 'gemini',
+      model: cfg.model || 'gemini-3.8-flash',
+      fallbackModel: cfg.fallbackModel || 'gemini-3.5-flash-lite',
+      autoScan: cfg.autoScan !== false,
+      updatedAt: Number(cfg.updatedAt) || Date.now(),
+      encKey: cfg.apiKey ? obfuscateWithUid(cfg.apiKey, uid) : '',
+      encProxy: cfg.proxyUrl ? obfuscateWithUid(cfg.proxyUrl, uid) : '',
+    };
   }
 
   function applyRemoteAIConfig(remoteAi, uid) {
@@ -137,7 +138,16 @@
     try {
       const apiKey = remoteAi.encKey ? deobfuscateWithUid(remoteAi.encKey, uid) : '';
       const proxyUrl = remoteAi.encProxy ? deobfuscateWithUid(remoteAi.encProxy, uid) : '';
+      // Nunca sobrescribir una clave local válida con una clave remota vacía
       if (!apiKey && !proxyUrl) return;
+
+      const localCfg = readLocalAIConfigRaw();
+      const isDirty = localStorage.getItem(AI_DIRTY_KEY) === '1';
+      if (isDirty && localCfg && (localCfg.apiKey || localCfg.proxyUrl)) {
+        // El usuario guardó una clave local más reciente sin subir aún; preservarla y subirla
+        return;
+      }
+
       const nextCfg = {
         provider: remoteAi.provider || 'gemini',
         apiKey,
@@ -145,6 +155,7 @@
         model: remoteAi.model || 'gemini-3.8-flash',
         fallbackModel: remoteAi.fallbackModel || 'gemini-3.5-flash-lite',
         autoScan: remoteAi.autoScan !== false,
+        updatedAt: Number(remoteAi.updatedAt) || Date.now(),
       };
       localStorage.setItem(AI_CFG_KEY, JSON.stringify(nextCfg));
     } catch (err) {
@@ -152,12 +163,32 @@
     }
   }
 
+  function syncAIConfigToCloud() {
+    try { localStorage.setItem(AI_DIRTY_KEY, '1'); } catch {}
+    if (window.fbUser && window.fbDb) {
+      pushStateToFirebase().then(res => {
+        if (res && res.ok) {
+          try { localStorage.removeItem(AI_DIRTY_KEY); } catch {}
+        }
+      });
+    }
+  }
+
+  function setAdminSession(active) {
+    try {
+      if (active) sessionStorage.setItem(ADMIN_SESSION_KEY, '1');
+      else sessionStorage.removeItem(ADMIN_SESSION_KEY);
+    } catch {}
+    applyAdminVisibility();
+  }
+
   function isAdminMode() {
     try {
+      if (sessionStorage.getItem(ADMIN_SESSION_KEY) === '1') return true;
       const params = new URLSearchParams(window.location.search);
       if (params.get('admin') === '1') return true;
-      const email = String((window.fbUser && window.fbUser.email) || loadFirebaseConfig().email || '').trim().toLowerCase();
-      return ADMIN_EMAILS.includes(email);
+      const email = String((window.fbUser && window.fbUser.email) || '').trim().toLowerCase();
+      return Boolean(email && ADMIN_EMAILS.includes(email));
     } catch {
       return false;
     }
@@ -212,6 +243,7 @@
     const code = String((err && err.code) || '');
     const msg = String((err && err.message) || '');
     if (code === 'auth/cancelled-popup-request') return 'Ya hay una ventana de Google abierta; ciérrala e intenta una vez.';
+    if (code === 'auth/popup-closed-by-user') return 'Cerraste la ventana de Google antes de completar el inicio de sesión.';
     if (code === 'auth/popup-blocked') return 'El navegador bloqueó el popup de Google. Permite ventanas emergentes.';
     if (code === 'auth/unauthorized-domain') return 'Agrega aniello465.github.io en Firebase Auth -> Dominios autorizados.';
     if (code === 'permission-denied' || /permission/i.test(msg)) {
@@ -281,7 +313,7 @@
 
   function startRealtimeSync() {
     const uid = getFirebaseUid();
-    if (!uid || !window.fbDb) return;
+    if (!uid || !window.fbDb || !window.fbUser) return;
     stopRealtimeSync();
 
     unsubscribeRealtime = window.fbDb
@@ -324,11 +356,15 @@
     window.fbAuth = firebase.auth();
     window.fbDb = firebase.firestore();
     window.fbStorage = null;
-    await window.fbAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+    try {
+      await window.fbAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+    } catch (e) {
+      console.warn('Persistencia LOCAL limitada por el navegador:', e);
+    }
 
     if (!window._eliosAuthObserverBound) {
       window._eliosAuthObserverBound = true;
-      window.fbAuth.onAuthStateChanged(user => {
+      window.fbAuth.onAuthStateChanged(async user => {
         window.fbUser = user || null;
         applyAdminVisibility();
         if (user) {
@@ -336,9 +372,16 @@
           if (cur.uid !== user.uid || cur.email !== (user.email || '')) {
             saveFirebaseConfig({ ...cur, email: user.email || cur.email, uid: user.uid });
           }
+          const isAiDirty = localStorage.getItem(AI_DIRTY_KEY) === '1';
+          if (isAiDirty) {
+            const p = await pushStateToFirebase();
+            if (p && p.ok) { try { localStorage.removeItem(AI_DIRTY_KEY); } catch {} }
+          }
+          await pullStateFromFirebase();
           startRealtimeSync();
         } else {
           stopRealtimeSync();
+          window.fbSyncStatus = 'local';
         }
       });
     }
@@ -363,7 +406,7 @@
         window.fbSyncStatus = 'local';
         window.fbLastError = '';
         applyAdminVisibility();
-        return { ok: false, needsAuth: true, reason: 'Vincula Google o Correo para sincronizar.' };
+        return { ok: false, needsAuth: true, reason: 'Sin sesión activa en la nube.' };
       }
 
       saveFirebaseConfig({ ...cfg, email: window.fbUser.email || cfg.email, uid: window.fbUser.uid });
@@ -383,6 +426,7 @@
       return { ok: false, reason: 'Ya hay un inicio de sesión en curso.' };
     }
     authPopupInFlight = true;
+    window.__eliosAuthPopupActive = true;
     try {
       const cfg = loadFirebaseConfig();
       const ready = await ensureFirebaseApp(cfg);
@@ -406,12 +450,25 @@
       return { ok: false, reason: window.fbLastError };
     } finally {
       authPopupInFlight = false;
+      setTimeout(() => { window.__eliosAuthPopupActive = false; }, 600);
     }
   }
 
+  async function signOutCloud() {
+    stopRealtimeSync();
+    try {
+      if (window.fbAuth) await window.fbAuth.signOut();
+    } catch (e) {}
+    window.fbUser = null;
+    window.fbSyncStatus = 'local';
+    window.fbLastError = '';
+    setAdminSession(false);
+    return { ok: true };
+  }
+
   function getFirebaseUid() {
-    const cfg = loadFirebaseConfig();
-    return (window.fbUser && window.fbUser.uid) || cfg.uid || '';
+    if (window.fbUser && window.fbUser.uid) return window.fbUser.uid;
+    return '';
   }
 
   async function pushStateToFirebase() {
@@ -439,6 +496,7 @@
         updatedAt: new Date().toISOString(),
       };
       await window.fbDb.collection('users').doc(uid).collection('ledger').doc('state').set(payload, { merge: true });
+      try { localStorage.removeItem(AI_DIRTY_KEY); } catch {}
       window.fbSyncStatus = 'synced';
       window.fbLastError = '';
       return { ok: true };
@@ -538,11 +596,14 @@
       const messaging = firebase.messaging();
       const token = await messaging.getToken({ vapidKey, serviceWorkerRegistration: reg });
       if (!token) throw new Error('No se obtuvo token de notificaciones Push.');
-      await window.fbDb.collection('users').doc(getFirebaseUid()).collection('fcmTokens').doc(token).set({
-        token,
-        platform: /iP(hone|ad|od)/.test(navigator.userAgent) ? 'ios' : 'web',
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
+      const uid = getFirebaseUid();
+      if (uid) {
+        await window.fbDb.collection('users').doc(uid).collection('fcmTokens').doc(token).set({
+          token,
+          platform: /iP(hone|ad|od)/.test(navigator.userAgent) ? 'ios' : 'web',
+          updatedAt: new Date().toISOString(),
+        }, { merge: true });
+      }
       window.fbPushStatus = 'active';
       window.fbPushError = '';
       if (notifyUser && typeof window.showToast === 'function') window.showToast('Notificaciones Push activadas en este dispositivo');
@@ -566,22 +627,19 @@ service cloud.firestore {
 }`;
   }
 
-  document.addEventListener('submit', ev => {
-    if (ev.target && ev.target.id === 'form-ai-settings') {
-      setTimeout(() => { pushStateToFirebase(); }, 180);
-    }
-  }, true);
-
   document.addEventListener('DOMContentLoaded', applyAdminVisibility);
 
   window.isAdminMode = isAdminMode;
+  window.setAdminSession = setAdminSession;
   window.applyAdminVisibility = applyAdminVisibility;
+  window.syncAIConfigToCloud = syncAIConfigToCloud;
   window.loadFirebaseConfig = loadFirebaseConfig;
   window.saveFirebaseConfig = saveFirebaseConfig;
   window.hasValidFirebaseConfig = hasValidFirebaseConfig;
   window.formatFirebaseError = formatFirebaseError;
   window.initFirebaseAndAuth = initFirebaseAndAuth;
   window.signInCloudWithGoogle = signInCloudWithGoogle;
+  window.signOutCloud = signOutCloud;
   window.getFirebaseUid = getFirebaseUid;
   window.pushStateToFirebase = pushStateToFirebase;
   window.scheduleFirebasePush = scheduleFirebasePush;
