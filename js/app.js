@@ -7510,6 +7510,7 @@
       employeePinHash: '',
       passkey: null, // { credentialId, label, createdAt }
       requireBiometricOnOpen: false,
+      lockTimeoutMinutes: 30, // 0 = siempre al salir; 5, 15, 30, 120, 720 min
     };
 
     let sessionAuth = {
@@ -7582,16 +7583,69 @@
       return `fb_${(h >>> 0).toString(16)}`;
     }
 
+    function getLockTimeoutMinutes() {
+      const m = Number(authState && authState.lockTimeoutMinutes);
+      return Number.isFinite(m) && m >= 0 ? m : 30;
+    }
+
+    function isSessionExpired(sess = sessionAuth) {
+      if (!sess || !sess.authenticated) return true;
+      const mins = getLockTimeoutMinutes();
+      if (mins <= 0) return true;
+      const last = Number(sess.lastActiveAt) || 0;
+      if (!last) return true;
+      return (Date.now() - last) >= mins * 60 * 1000;
+    }
+
+    let _lastTouchSaveTs = 0;
+    function touchSessionActivity(force = false) {
+      if (!sessionAuth || !sessionAuth.authenticated) return;
+      const now = Date.now();
+      sessionAuth.lastActiveAt = now;
+      if (force || (now - _lastTouchSaveTs) > 15000) {
+        _lastTouchSaveTs = now;
+        saveSessionAuth();
+      }
+    }
+
     function loadAuthState() {
       try {
         const raw = localStorage.getItem(AUTH_KEY);
         if (raw) {
           const p = JSON.parse(raw);
-          if (p && typeof p === 'object') authState = { ...authState, ...p };
+          if (p && typeof p === 'object') {
+            authState = {
+              ...authState,
+              ...p,
+              lockTimeoutMinutes: typeof p.lockTimeoutMinutes === 'number' ? p.lockTimeoutMinutes : 30,
+            };
+          }
         }
       } catch (e) {}
-      sessionAuth = { authenticated: false, role: 'owner', isAdmin: false, lastActiveAt: Date.now() };
-      try { sessionStorage.removeItem(AUTH_SESSION_KEY); } catch (e) {}
+
+      // Restaurar memoria de sesión si no ha vencido el tiempo de inactividad
+      let restored = null;
+      try {
+        const rawSess = localStorage.getItem(AUTH_SESSION_KEY);
+        if (rawSess) restored = JSON.parse(rawSess);
+      } catch (e) {}
+
+      if (authState.initialized && restored && restored.authenticated && !isSessionExpired(restored)) {
+        sessionAuth = {
+          authenticated: true,
+          role: restored.role === 'employee' ? 'employee' : 'owner',
+          isAdmin: Boolean(restored.isAdmin),
+          lastActiveAt: Date.now(),
+        };
+        if (typeof window.setAdminSession === 'function') {
+          window.setAdminSession(sessionAuth.isAdmin);
+        }
+        saveSessionAuth();
+      } else {
+        sessionAuth = { authenticated: false, role: 'owner', isAdmin: false, lastActiveAt: Date.now() };
+        try { localStorage.removeItem(AUTH_SESSION_KEY); } catch (e) {}
+        try { sessionStorage.removeItem(AUTH_SESSION_KEY); } catch (e) {}
+      }
     }
 
     function saveAuthState() {
@@ -7599,7 +7653,7 @@
     }
 
     function saveSessionAuth() {
-      try { sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(sessionAuth)); } catch (e) {}
+      try { localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(sessionAuth)); } catch (e) {}
     }
 
     function isPasskeySupported() {
@@ -7770,6 +7824,7 @@
       sessionAuth.authenticated = false;
       sessionAuth.isAdmin = false;
       if (typeof window.setAdminSession === 'function') window.setAdminSession(false);
+      try { localStorage.removeItem(AUTH_SESSION_KEY); } catch (e) {}
       try { sessionStorage.removeItem(AUTH_SESSION_KEY); } catch (e) {}
       closeModal();
       closeQuickSearch();
@@ -8193,12 +8248,29 @@
 
     function openSecuritySettingsModal() {
       const hasPasskey = Boolean(authState.passkey && authState.passkey.credentialId);
+      const curTimeout = getLockTimeoutMinutes();
       openModal(`
         <div class="px-4 py-3 border-b border-line flex items-center justify-between shrink-0">
           <h3 class="font-display font-semibold text-base text-slate-100">Seguridad, Face ID y Empleado</h3>
           <button type="button" data-close-modal="true" class="p-2 text-slate-400" aria-label="Cerrar"><i data-lucide="x" class="w-5 h-5"></i></button>
         </div>
         <div class="p-4 space-y-3 overflow-y-auto">
+          <div class="p-3.5 rounded-xl bg-elevated border border-line space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-slate-100">Memoria de sesión (Auto-bloqueo)</span>
+              <span class="text-[10px] font-mono text-cobalt">${curTimeout === 0 ? 'Siempre' : (curTimeout >= 60 ? `${curTimeout / 60}h` : `${curTimeout} min`)}</span>
+            </div>
+            <p class="text-[11px] text-slate-400">No volverá a pedir Face ID o PIN mientras vuelvas dentro de este tiempo.</p>
+            <select id="sec-lock-timeout" data-hl-title="Pedir Face ID / PIN tras inactividad" class="input-field w-full text-xs">
+              <option value="5" ${curTimeout === 5 ? 'selected' : ''}>Después de 5 minutos</option>
+              <option value="15" ${curTimeout === 15 ? 'selected' : ''}>Después de 15 minutos</option>
+              <option value="30" ${curTimeout === 30 ? 'selected' : ''}>Después de 30 minutos (Recomendado)</option>
+              <option value="120" ${curTimeout === 120 ? 'selected' : ''}>Después de 2 horas</option>
+              <option value="720" ${curTimeout === 720 ? 'selected' : ''}>Después de 12 horas</option>
+              <option value="0" ${curTimeout === 0 ? 'selected' : ''}>Siempre al salir de la app</option>
+            </select>
+          </div>
+
           <div class="p-3.5 rounded-xl bg-elevated border border-line space-y-2">
             <div class="flex items-center justify-between">
               <span class="text-xs font-semibold text-slate-100">Face ID / Llave biométrica</span>
@@ -8222,6 +8294,18 @@
           </button>
         </div>
       `);
+
+      const timeoutSel = document.getElementById('sec-lock-timeout');
+      if (timeoutSel) {
+        timeoutSel.addEventListener('change', e => {
+          authState.lockTimeoutMinutes = Math.max(0, parseInt(e.target.value, 10) || 0);
+          saveAuthState();
+          touchSessionActivity(true);
+          if (typeof window.pushStateToFirebase === 'function') window.pushStateToFirebase();
+          showToast('Tiempo de auto-bloqueo actualizado');
+          openSecuritySettingsModal();
+        });
+      }
 
       document.getElementById('btn-sec-enroll-bio').addEventListener('click', async () => {
         try {
@@ -8621,13 +8705,27 @@
         return Boolean(camPending || invoiceProcessingActive || liveCameraStream || window.__eliosAuthPopupActive);
       };
 
+      // Mantener actualizada la última actividad para la memoria de sesión
+      document.addEventListener('pointerdown', () => touchSessionActivity(false), { passive: true });
+      document.addEventListener('keydown', () => touchSessionActivity(false), { passive: true });
+
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
           if (isTransientFlowActive()) return;
-          lockAppSession();
+          if (getLockTimeoutMinutes() === 0) {
+            lockAppSession();
+          } else {
+            touchSessionActivity(true);
+          }
         } else if (document.visibilityState === 'visible') {
           checkMissedCameraReturn();
-          if (!sessionAuth.authenticated && !window.__eliosAuthPopupActive) {
+          if (isTransientFlowActive()) return;
+          if (sessionAuth.authenticated && isSessionExpired()) {
+            lockAppSession('login');
+            if (authState.initialized) attemptAutoFaceID();
+          } else if (sessionAuth.authenticated) {
+            touchSessionActivity(true);
+          } else if (!window.__eliosAuthPopupActive) {
             const root = document.getElementById('auth-gate-root');
             const isAlreadyVisible = root && root.classList.contains('is-visible');
             if (!isAlreadyVisible) {
@@ -8642,7 +8740,10 @@
       window.addEventListener('pageshow', ev => {
         checkMissedCameraReturn();
         if (ev.persisted && !isTransientFlowActive()) {
-          lockAppSession();
+          if (sessionAuth.authenticated && isSessionExpired()) {
+            lockAppSession('login');
+            if (authState.initialized) attemptAutoFaceID();
+          }
         }
       });
 

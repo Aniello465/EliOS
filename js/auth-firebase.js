@@ -27,6 +27,9 @@
   let fbSyncTimer = null;
   let unsubscribeRealtime = null;
   let isApplyingRemote = false;
+  let authReadyResolved = false;
+  let authReadyResolveFn = null;
+  const authReadyPromise = new Promise(resolve => { authReadyResolveFn = resolve; });
 
   window.fbApp = window.fbApp || null;
   window.fbAuth = window.fbAuth || null;
@@ -285,6 +288,9 @@
           pinHash: data.authMeta.pinHash || curAuth.pinHash || '',
           employeePinHash: data.authMeta.employeePinHash || curAuth.employeePinHash || '',
           passkey: curAuth.passkey || data.authMeta.passkey || null,
+          lockTimeoutMinutes: typeof data.authMeta.lockTimeoutMinutes === 'number'
+            ? data.authMeta.lockTimeoutMinutes
+            : (typeof curAuth.lockTimeoutMinutes === 'number' ? curAuth.lockTimeoutMinutes : 30),
           requireBiometricOnOpen: true,
         };
         writeAuthState(nextAuth);
@@ -366,6 +372,10 @@
       window._eliosAuthObserverBound = true;
       window.fbAuth.onAuthStateChanged(async user => {
         window.fbUser = user || null;
+        if (!authReadyResolved) {
+          authReadyResolved = true;
+          if (authReadyResolveFn) authReadyResolveFn(window.fbUser);
+        }
         applyAdminVisibility();
         if (user) {
           const cur = loadFirebaseConfig();
@@ -399,14 +409,21 @@
       if (cfg.email && pass) {
         const cred = await window.fbAuth.signInWithEmailAndPassword(cfg.email, pass);
         window.fbUser = cred.user;
-      } else if (window.fbAuth.currentUser) {
-        window.fbUser = window.fbAuth.currentUser;
       } else {
-        window.fbUser = null;
-        window.fbSyncStatus = 'local';
-        window.fbLastError = '';
-        applyAdminVisibility();
-        return { ok: false, needsAuth: true, reason: 'Sin sesión activa en la nube.' };
+        // Esperar brevemente a que Firebase restaure la sesión persistente (Persistence.LOCAL)
+        const restored = window.fbAuth.currentUser || await Promise.race([
+          authReadyPromise,
+          new Promise(resolve => setTimeout(() => resolve(window.fbAuth.currentUser || null), 2200)),
+        ]);
+        if (restored) {
+          window.fbUser = restored;
+        } else {
+          window.fbUser = null;
+          window.fbSyncStatus = 'local';
+          window.fbLastError = '';
+          applyAdminVisibility();
+          return { ok: false, needsAuth: true, reason: 'Sin sesión activa en la nube.' };
+        }
       }
 
       saveFirebaseConfig({ ...cfg, email: window.fbUser.email || cfg.email, uid: window.fbUser.uid });
@@ -489,6 +506,7 @@
             pinHash: authSt.pinHash || '',
             employeePinHash: authSt.employeePinHash || '',
             requireBiometricOnOpen: true,
+            lockTimeoutMinutes: typeof authSt.lockTimeoutMinutes === 'number' ? authSt.lockTimeoutMinutes : 30,
             passkey: authSt.passkey || null,
           },
         } : {}),
