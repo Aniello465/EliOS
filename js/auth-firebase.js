@@ -6,6 +6,7 @@
   const AI_CFG_KEY = 'elios_ai_config_v1';
   const AI_DIRTY_KEY = 'elios_ai_dirty_v1';
   const ADMIN_SESSION_KEY = 'elios_admin_session_v1';
+  const PUBLIC_AI_SALT = 'elios-21d44-public-v1';
   const ADMIN_EMAILS = ['aniello4652005@gmail.com'];
 
   const DEFAULT_FB_CFG = {
@@ -169,15 +170,56 @@
     }
   }
 
+  async function pushPublicAIConfig() {
+    if (!window.fbUser || !window.fbDb) return { ok: false };
+    const email = String(window.fbUser.email || '').trim().toLowerCase();
+    if (!ADMIN_EMAILS.includes(email)) return { ok: false };
+    const encoded = getEncodedLocalAIConfig(PUBLIC_AI_SALT);
+    if (!encoded) return { ok: false };
+    try {
+      await window.fbDb.collection('config').doc('public').set({
+        aiConfig: encoded,
+        updatedAt: new Date().toISOString(),
+      }, { merge: true });
+      return { ok: true };
+    } catch (err) {
+      console.warn('No se pudo publicar config/public en Firestore:', err);
+      return { ok: false, reason: formatFirebaseError(err) };
+    }
+  }
+
+  async function pullPublicAIConfig() {
+    if (!window.fbDb) return { ok: false };
+    try {
+      const snap = await window.fbDb.collection('config').doc('public').get();
+      if (!snap.exists) return { ok: true, empty: true };
+      const data = snap.data() || {};
+      if (data.aiConfig) {
+        applyRemoteAIConfig(data.aiConfig, PUBLIC_AI_SALT);
+        if (isSessionAuthenticated() && window.__eliosBridge && typeof window.__eliosBridge.render === 'function') {
+          window.__eliosBridge.render({ noReveal: true });
+        }
+        return { ok: true, applied: true };
+      }
+      return { ok: true, empty: true };
+    } catch (err) {
+      console.warn('No se pudo leer config/public:', err);
+      return { ok: false, reason: formatFirebaseError(err) };
+    }
+  }
+
   async function syncAIConfigToCloud() {
     try { localStorage.setItem(AI_DIRTY_KEY, '1'); } catch {}
     if (window.fbUser && window.fbDb) {
-      const res = await pushStateToFirebase();
-      if (res && res.ok) {
+      const [res, pubRes] = await Promise.all([
+        pushStateToFirebase(),
+        pushPublicAIConfig(),
+      ]);
+      if ((res && res.ok) || (pubRes && pubRes.ok)) {
         try { localStorage.removeItem(AI_DIRTY_KEY); } catch {}
-        return { ok: true, cloud: true };
+        return { ok: true, cloud: true, publicSynced: Boolean(pubRes && pubRes.ok) };
       }
-      return { ok: false, cloud: false, reason: (res && res.reason) || 'Error subiendo a Firestore' };
+      return { ok: false, cloud: false, reason: (res && res.reason) || (pubRes && pubRes.reason) || 'Error subiendo a Firestore' };
     }
     return { ok: true, cloud: false, reason: 'Guardada localmente (pendiente de subir al iniciar sesión en Firebase)' };
   }
@@ -401,6 +443,10 @@
       });
     }
 
+    if (!window._eliosPublicAiPulled) {
+      window._eliosPublicAiPulled = true;
+      pullPublicAIConfig();
+    }
     return { ok: true };
   }
 
@@ -643,6 +689,10 @@
     return `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /config/public {
+      allow read: if true;
+      allow write: if request.auth != null && request.auth.token.email == 'aniello4652005@gmail.com';
+    }
     match /users/{uid}/{document=**} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }
@@ -656,6 +706,7 @@ service cloud.firestore {
   window.setAdminSession = setAdminSession;
   window.applyAdminVisibility = applyAdminVisibility;
   window.syncAIConfigToCloud = syncAIConfigToCloud;
+  window.pullPublicAIConfig = pullPublicAIConfig;
   window.loadFirebaseConfig = loadFirebaseConfig;
   window.saveFirebaseConfig = saveFirebaseConfig;
   window.hasValidFirebaseConfig = hasValidFirebaseConfig;
