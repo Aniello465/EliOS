@@ -968,6 +968,56 @@
       }
     }
 
+    const ELIOS_META_DB = 'elios_meta_db_v1';
+    const ELIOS_META_STORE = 'kv';
+
+    function openMetaDB() {
+      return new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') { reject(new Error('No IDB')); return; }
+        const req = indexedDB.open(ELIOS_META_DB, 1);
+        req.onupgradeneeded = ev => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(ELIOS_META_STORE)) {
+            db.createObjectStore(ELIOS_META_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveAIConfigIDB(cfg) {
+      try {
+        const db = await openMetaDB();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(ELIOS_META_STORE, 'readwrite');
+          tx.objectStore(ELIOS_META_STORE).put(cfg, AI_CONFIG_KEY);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) {}
+    }
+    window.__eliosSaveAIConfigIDB = saveAIConfigIDB;
+
+    async function restoreAIConfigFromIDB() {
+      try {
+        const cur = loadAIConfig();
+        if (cur.apiKey || cur.proxyUrl) return cur;
+        const db = await openMetaDB();
+        const saved = await new Promise((resolve, reject) => {
+          const tx = db.transaction(ELIOS_META_STORE, 'readonly');
+          const req = tx.objectStore(ELIOS_META_STORE).get(AI_CONFIG_KEY);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+        if (saved && typeof saved === 'object' && (saved.apiKey || saved.proxyUrl)) {
+          try { localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(saved)); } catch (e) {}
+          return saved;
+        }
+      } catch (e) {}
+      return null;
+    }
+
     function saveAIConfig(cfg) {
       const clean = {
         provider: ['gemini', 'vertex', 'proxy'].includes(cfg.provider) ? cfg.provider : 'gemini',
@@ -983,6 +1033,7 @@
       } catch (e) {
         showToast('No se pudo guardar la configuración de IA', 'error');
       }
+      saveAIConfigIDB(clean);
       if (typeof window.syncAIConfigToCloud === 'function') {
         window.syncAIConfigToCloud();
       }
@@ -5823,8 +5874,9 @@
         showBanner('Probando conexión con la IA...', true);
         try {
           const reply = await testAIConnection(testCfg);
-          showBanner(`Conexión exitosa (${testCfg.provider} · ${testCfg.model}): "${reply.slice(0, 40)}"`, true);
-          showToast('Conexión IA verificada');
+          saveAIConfig(testCfg);
+          showBanner(`Conexión exitosa y clave guardada (${testCfg.provider} · ${testCfg.model}): "${reply.slice(0, 40)}"`, true);
+          showToast('Conexión IA verificada y guardada');
         } catch (err) {
           showBanner(err && err.message ? err.message : 'Error probando conexión', false);
         } finally {
@@ -5848,7 +5900,7 @@
       document.getElementById('btn-ai-cfg-close').addEventListener('click', handleCancel);
       document.getElementById('btn-ai-cfg-cancel').addEventListener('click', handleCancel);
 
-      document.getElementById('form-ai-settings').addEventListener('submit', e => {
+      document.getElementById('form-ai-settings').addEventListener('submit', async e => {
         e.preventDefault();
         saveAIConfig({
           provider: provSel.value,
@@ -5858,9 +5910,14 @@
           fallbackModel: fallbackInp ? fallbackInp.value.trim() : '',
           autoScan: autoChk.checked,
         });
-        showToast('Configuración de IA guardada');
+        let cloudSynced = false;
+        if (typeof window.syncAIConfigToCloud === 'function') {
+          const res = await window.syncAIConfigToCloud();
+          cloudSynced = Boolean(res && res.cloud);
+        }
+        showToast(cloudSynced ? 'API Key guardada y sincronizada en la nube' : 'API Key guardada en este dispositivo');
         if (typeof onDoneCallback === 'function') onDoneCallback();
-        else { closeModal(); renderApp(); }
+        else { closeModal(); renderApp({ noReveal: true }); }
       });
     }
 
@@ -7510,7 +7567,7 @@
       employeePinHash: '',
       passkey: null, // { credentialId, label, createdAt }
       requireBiometricOnOpen: false,
-      lockTimeoutMinutes: 30, // 0 = siempre al salir; 5, 15, 30, 120, 720 min
+      lockTimeoutMinutes: 1, // 0 = siempre al salir; 1, 3, 5, 15, 30 min
     };
 
     let sessionAuth = {
@@ -7585,7 +7642,7 @@
 
     function getLockTimeoutMinutes() {
       const m = Number(authState && authState.lockTimeoutMinutes);
-      return Number.isFinite(m) && m >= 0 ? m : 30;
+      return Number.isFinite(m) && m >= 0 ? m : 1;
     }
 
     function isSessionExpired(sess = sessionAuth) {
@@ -7617,7 +7674,7 @@
             authState = {
               ...authState,
               ...p,
-              lockTimeoutMinutes: typeof p.lockTimeoutMinutes === 'number' ? p.lockTimeoutMinutes : 30,
+              lockTimeoutMinutes: typeof p.lockTimeoutMinutes === 'number' ? p.lockTimeoutMinutes : 1,
             };
           }
         }
@@ -8262,11 +8319,11 @@
             </div>
             <p class="text-[11px] text-slate-400">No volverá a pedir Face ID o PIN mientras vuelvas dentro de este tiempo.</p>
             <select id="sec-lock-timeout" data-hl-title="Pedir Face ID / PIN tras inactividad" class="input-field w-full text-xs">
+              <option value="1" ${curTimeout === 1 ? 'selected' : ''}>Después de 1 minuto (Recomendado)</option>
+              <option value="3" ${curTimeout === 3 ? 'selected' : ''}>Después de 3 minutos</option>
               <option value="5" ${curTimeout === 5 ? 'selected' : ''}>Después de 5 minutos</option>
               <option value="15" ${curTimeout === 15 ? 'selected' : ''}>Después de 15 minutos</option>
-              <option value="30" ${curTimeout === 30 ? 'selected' : ''}>Después de 30 minutos (Recomendado)</option>
-              <option value="120" ${curTimeout === 120 ? 'selected' : ''}>Después de 2 horas</option>
-              <option value="720" ${curTimeout === 720 ? 'selected' : ''}>Después de 12 horas</option>
+              <option value="30" ${curTimeout === 30 ? 'selected' : ''}>Después de 30 minutos</option>
               <option value="0" ${curTimeout === 0 ? 'selected' : ''}>Siempre al salir de la app</option>
             </select>
           </div>
@@ -8757,6 +8814,7 @@
       applyRoleBodyClass();
       clearProtectedView();
       loadInvoicesFromIDB(false);
+      restoreAIConfigFromIDB();
 
       if (typeof window.hasValidFirebaseConfig === 'function' && window.hasValidFirebaseConfig()) {
         window.initFirebaseAndAuth().then(r => {

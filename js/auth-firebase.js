@@ -161,20 +161,25 @@
         updatedAt: Number(remoteAi.updatedAt) || Date.now(),
       };
       localStorage.setItem(AI_CFG_KEY, JSON.stringify(nextCfg));
+      if (typeof window.__eliosSaveAIConfigIDB === 'function') {
+        window.__eliosSaveAIConfigIDB(nextCfg);
+      }
     } catch (err) {
       console.warn('No se pudo aplicar aiConfig remoto:', err);
     }
   }
 
-  function syncAIConfigToCloud() {
+  async function syncAIConfigToCloud() {
     try { localStorage.setItem(AI_DIRTY_KEY, '1'); } catch {}
     if (window.fbUser && window.fbDb) {
-      pushStateToFirebase().then(res => {
-        if (res && res.ok) {
-          try { localStorage.removeItem(AI_DIRTY_KEY); } catch {}
-        }
-      });
+      const res = await pushStateToFirebase();
+      if (res && res.ok) {
+        try { localStorage.removeItem(AI_DIRTY_KEY); } catch {}
+        return { ok: true, cloud: true };
+      }
+      return { ok: false, cloud: false, reason: (res && res.reason) || 'Error subiendo a Firestore' };
     }
+    return { ok: true, cloud: false, reason: 'Guardada localmente (pendiente de subir al iniciar sesión en Firebase)' };
   }
 
   function setAdminSession(active) {
@@ -290,7 +295,7 @@
           passkey: curAuth.passkey || data.authMeta.passkey || null,
           lockTimeoutMinutes: typeof data.authMeta.lockTimeoutMinutes === 'number'
             ? data.authMeta.lockTimeoutMinutes
-            : (typeof curAuth.lockTimeoutMinutes === 'number' ? curAuth.lockTimeoutMinutes : 30),
+            : (typeof curAuth.lockTimeoutMinutes === 'number' ? curAuth.lockTimeoutMinutes : 1),
           requireBiometricOnOpen: true,
         };
         writeAuthState(nextAuth);
@@ -506,7 +511,7 @@
             pinHash: authSt.pinHash || '',
             employeePinHash: authSt.employeePinHash || '',
             requireBiometricOnOpen: true,
-            lockTimeoutMinutes: typeof authSt.lockTimeoutMinutes === 'number' ? authSt.lockTimeoutMinutes : 30,
+            lockTimeoutMinutes: typeof authSt.lockTimeoutMinutes === 'number' ? authSt.lockTimeoutMinutes : 1,
             passkey: authSt.passkey || null,
           },
         } : {}),
