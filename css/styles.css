@@ -609,6 +609,102 @@
       display: none !important;
     }
 
+
+    /* ==================== HORIZONTAL TAB SLIDE CHOREOGRAPHY (60fps GPU-ONLY) ==================== */
+    @keyframes tabSlideFromRight {
+      from { opacity: 0; transform: translate3d(28px, 0, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+
+    @keyframes tabSlideFromLeft {
+      from { opacity: 0; transform: translate3d(-28px, 0, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+
+    .tab-slide-right {
+      animation: tabSlideFromRight 240ms var(--ease-out) both;
+    }
+
+    .tab-slide-left {
+      animation: tabSlideFromLeft 240ms var(--ease-out) both;
+    }
+
+    .tab-slide-right .reveal-item,
+    .tab-slide-left .reveal-item {
+      opacity: 1 !important;
+      animation: none !important;
+      transform: none !important;
+    }
+
+    /* ==================== REWORKED LOGIN & 3-SECOND ADMIN LOGO HOLD ==================== */
+    .auth-logo-hold-btn {
+      position: relative;
+      width: 76px;
+      height: 76px;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 28, 43, 0.9);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      cursor: pointer;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      transition: transform 160ms var(--ease-micro), border-color 160ms var(--ease-micro), box-shadow 200ms var(--ease-micro);
+    }
+
+    .auth-logo-hold-btn.is-holding {
+      transform: scale(0.94);
+      border-color: rgba(56, 189, 248, 0.8);
+      box-shadow: 0 0 24px rgba(56, 189, 248, 0.28);
+    }
+
+    .auth-hold-ring {
+      position: absolute;
+      inset: -3px;
+      width: calc(100% + 6px);
+      height: calc(100% + 6px);
+      transform: rotate(-90deg);
+      pointer-events: none;
+    }
+
+    .auth-hold-ring-progress {
+      stroke-dasharray: 226.2;
+      stroke-dashoffset: 226.2;
+      transition: stroke-dashoffset 180ms ease-out;
+    }
+
+    .auth-logo-hold-btn.is-holding .auth-hold-ring-progress {
+      stroke-dashoffset: 0;
+      transition: stroke-dashoffset 3000ms linear;
+    }
+
+    .auth-profile-card {
+      min-height: 68px;
+      border-radius: 0.875rem;
+      border: 1px solid var(--border-crisp);
+      background: var(--bg-base);
+      padding: 0.75rem;
+      text-align: left;
+      transition: border-color 160ms var(--ease-micro), background-color 160ms var(--ease-micro), transform 120ms var(--ease-micro);
+    }
+
+    .auth-profile-card:active {
+      transform: scale(0.98);
+    }
+
+    .auth-profile-card.is-active-owner {
+      background: rgba(56, 189, 248, 0.1);
+      border-color: rgba(56, 189, 248, 0.65);
+    }
+
+    .auth-profile-card.is-active-employee {
+      background: rgba(245, 158, 11, 0.1);
+      border-color: rgba(245, 158, 11, 0.65);
+    }
+
     /* Strict Reduced Motion Accessibility */
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
@@ -617,8 +713,9 @@
         transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
       }
-      .reveal-item {
+      .reveal-item, .tab-slide-right, .tab-slide-left {
         opacity: 1 !important;
+        animation: none !important;
         transform: none !important;
       }
     }
