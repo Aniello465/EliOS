@@ -4294,6 +4294,7 @@
       const input = document.getElementById('search-input');
       root.classList.remove('hidden');
       root.classList.add('flex');
+      attachSheetSwipeToDismiss(root.firstElementChild, closeQuickSearch, { centeredX: false });
       input.value = '';
       renderSearchResults('');
       setTimeout(() => input.focus(), 60);
@@ -4405,6 +4406,135 @@
     /* ==========================================================================
        7. 100% BOTTOM SHEET MODALS
        ========================================================================== */
+    /* --- NATIVE SWIPE-DOWN TO DISMISS FOR ALL BOTTOM SHEETS (60fps GPU-ONLY) --- */
+    function attachSheetSwipeToDismiss(sheetEl, onDismiss, { centeredX = false } = {}) {
+      if (!sheetEl || sheetEl.dataset.swipeBound === '1') return;
+      sheetEl.dataset.swipeBound = '1';
+
+      const baseX = centeredX ? '-50%' : '0px';
+      let startY = 0;
+      let startX = 0;
+      let startTime = 0;
+      let currentDy = 0;
+      let dragging = false;
+      let tracking = false;
+      let scrollEl = null;
+
+      const findScrollableParent = target => {
+        let el = target;
+        while (el && el !== sheetEl) {
+          if (el.scrollHeight > el.clientHeight + 2) {
+            const ov = window.getComputedStyle(el).overflowY;
+            if (ov === 'auto' || ov === 'scroll') return el;
+          }
+          el = el.parentElement;
+        }
+        return null;
+      };
+
+      const resetSheetStyles = () => {
+        sheetEl.style.transition = '';
+        sheetEl.style.transform = '';
+      };
+
+      const onStart = (clientX, clientY, target) => {
+        if (!target) return;
+        // Ignore interactive inputs/sliders so typing or date selection isn't hijacked
+        if (target.closest('input, textarea, select')) return;
+        scrollEl = findScrollableParent(target);
+        if (scrollEl && scrollEl.scrollTop > 2) return;
+        startX = clientX;
+        startY = clientY;
+        startTime = Date.now();
+        currentDy = 0;
+        dragging = false;
+        tracking = true;
+      };
+
+      const onMove = (clientX, clientY, ev) => {
+        if (!tracking) return;
+        const dx = clientX - startX;
+        const dy = clientY - startY;
+
+        if (!dragging) {
+          if (dy < 6) {
+            if (dy < -8 || Math.abs(dx) > 12) tracking = false;
+            return;
+          }
+          if (Math.abs(dx) > Math.abs(dy)) {
+            tracking = false;
+            return;
+          }
+          if (scrollEl && scrollEl.scrollTop > 2) {
+            tracking = false;
+            return;
+          }
+          dragging = true;
+          sheetEl.style.transition = 'none';
+        }
+
+        if (dragging) {
+          if (ev && ev.cancelable) ev.preventDefault();
+          currentDy = Math.max(0, dy);
+          sheetEl.style.transform = `translate3d(${baseX}, ${currentDy}px, 0)`;
+        }
+      };
+
+      const onEnd = () => {
+        if (!tracking) return;
+        tracking = false;
+        if (!dragging) return;
+        dragging = false;
+
+        const elapsed = Math.max(1, Date.now() - startTime);
+        const velocity = currentDy / elapsed;
+        const shouldClose = currentDy > 85 || (velocity > 0.45 && currentDy > 24);
+
+        if (shouldClose) {
+          sheetEl.style.transition = 'transform 180ms cubic-bezier(0.4, 0, 1, 1)';
+          sheetEl.style.transform = `translate3d(${baseX}, 100%, 0)`;
+          setTimeout(() => {
+            resetSheetStyles();
+            if (typeof onDismiss === 'function') onDismiss();
+          }, 175);
+        } else {
+          sheetEl.style.transition = 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)';
+          sheetEl.style.transform = `translate3d(${baseX}, 0, 0)`;
+          setTimeout(resetSheetStyles, 225);
+        }
+      };
+
+      // Touch events (iOS Safari + Android Chrome)
+      sheetEl.addEventListener('touchstart', e => {
+        if (e.touches.length !== 1) return;
+        onStart(e.touches[0].clientX, e.touches[0].clientY, e.target);
+      }, { passive: true });
+
+      sheetEl.addEventListener('touchmove', e => {
+        if (!tracking || e.touches.length !== 1) return;
+        onMove(e.touches[0].clientX, e.touches[0].clientY, e);
+      }, { passive: false });
+
+      sheetEl.addEventListener('touchend', onEnd, { passive: true });
+      sheetEl.addEventListener('touchcancel', onEnd, { passive: true });
+
+      // Mouse drag fallback on desktop (dragging from top handle/header area)
+      sheetEl.addEventListener('mousedown', e => {
+        if (e.button !== 0) return;
+        const rect = sheetEl.getBoundingClientRect();
+        if (e.clientY - rect.top > 72) return;
+        onStart(e.clientX, e.clientY, e.target);
+        const moveHandler = ev => onMove(ev.clientX, ev.clientY, ev);
+        const upHandler = () => {
+          window.removeEventListener('mousemove', moveHandler);
+          window.removeEventListener('mouseup', upHandler);
+          onEnd();
+        };
+        window.addEventListener('mousemove', moveHandler);
+        window.addEventListener('mouseup', upHandler);
+      });
+    }
+
     function openModal(html) {
       closeQuickSearch();
       closeActivePicker();
@@ -4420,6 +4550,7 @@
       root.classList.add('flex');
       lucide.createIcons({ nodes: [box] });
       enhanceCustomControls(box);
+      attachSheetSwipeToDismiss(box, closeModal, { centeredX: false });
     }
 
     function closeModal() {
@@ -7104,6 +7235,7 @@
 
         panel.querySelector('.hl-close-btn').addEventListener('click', closeActivePicker);
         backdrop.addEventListener('click', closeActivePicker);
+        attachSheetSwipeToDismiss(panel, closeActivePicker, { centeredX: true });
 
         activePickerCleanup = () => {
           this.trigger.setAttribute('aria-expanded', 'false');
@@ -7361,6 +7493,7 @@
         });
 
         backdrop.addEventListener('click', closeActivePicker);
+        attachSheetSwipeToDismiss(panel, closeActivePicker, { centeredX: true });
 
         activePickerCleanup = () => {
           this.trigger.setAttribute('aria-expanded', 'false');
