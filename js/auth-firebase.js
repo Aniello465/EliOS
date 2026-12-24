@@ -235,10 +235,9 @@
   function isAdminMode() {
     try {
       if (sessionStorage.getItem(ADMIN_SESSION_KEY) === '1') return true;
+      if (isSessionAuthenticated()) return false;
       const params = new URLSearchParams(window.location.search);
-      if (params.get('admin') === '1') return true;
-      const email = String((window.fbUser && window.fbUser.email) || '').trim().toLowerCase();
-      return Boolean(email && ADMIN_EMAILS.includes(email));
+      return params.get('admin') === '1';
     } catch {
       return false;
     }
